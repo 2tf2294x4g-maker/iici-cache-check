@@ -45,3 +45,7 @@ Output goes to `build/`.
 
 ![About box](screenshots/about-box.png)
 ![Simple view showing an SE/30 (test build)](screenshots/se30-test-build.png)
+
+## License
+
+MIT - see [LICENSE](LICENSE).
