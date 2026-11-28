@@ -1,0 +1,1720 @@
+/*
+ * IIci Cache Check - a System 7 control panel (cdev) for the Apple
+ * Macintosh IIci Cache Card.
+ *
+ * Sources: Macintosh IIci Developer Notes, chapter 4 "The Cache Connector":
+ *   - No presence-detect pin exists on the connector.
+ *   - Cache card enable/disable/flush: HWPriv trap selectors 4/5/6.
+ *   - Test address space decoded by the card itself (32-bit mode only):
+ *       data memory $5200 0000 - $527F FFFF
+ *       tag  memory $5280 0000 - $52FF FFFF
+ *     "The organization of a particular card's data and tag memory will be
+ *      determined by the card" - so this panel LEARNS the organization
+ *      (implemented bits, address stride, size) instead of assuming it.
+ *
+ * Automatic ("Quick Check", and every time the panel opens):
+ *   1. Gestalt machine type must be 11 (IIci).
+ *   2. RBV status: read RBV port B ($50F2 6000), call DisableExtCache and
+ *      EnableExtCache, and see which bit follows. That bit is then reported
+ *      as the cache's on/off state, and the original state is restored.
+ *   3. Speed: time reads over an 8 KB set with the external cache enabled
+ *      and disabled.
+ *   4. Pattern test of main RAM through the cache.
+ *
+ * On request ("Full Test" = the automatic tests plus this):
+ *   5. With the external cache disabled, probe the card's test addresses
+ *      under a bus-error guard, then learn and pattern-test the data RAM
+ *      and the tag RAM. Afterwards the cache is flushed and restored.
+ *
+ * Built with Retro68 (see build.sh).
+ */
+
+#include <Quickdraw.h>
+#include <Dialogs.h>
+#include <Events.h>
+#include <Memory.h>
+#include <OSUtils.h>
+#include <Gestalt.h>
+#include <TextUtils.h>
+#include <ToolUtils.h>
+#include <Icons.h>
+#include <Retro68Runtime.h>
+
+/* ---- cdev messages ---- */
+enum {
+    initDev = 0, hitDev = 1, closeDev = 2, nulDev = 3, updateDev = 4,
+    activDev = 5, deactivDev = 6, keyEvtDev = 7, macDev = 8
+};
+#define cdevGenErr  (-1L)
+#define cdevMemErr  0L
+
+/* ---- local item numbers (see cachecheck.r) ---- */
+enum {
+    kItemTest    = 1,       /* "Run Test" button (always visible) */
+    kItemView    = 2,       /* "Advanced" / "Simple" button */
+    kItemTitle   = 3,
+    kItemLight   = 4,       /* big light */
+    kItemStatus  = 5,       /* verdict */
+    kItemSRow    = 6,       /* 6..10  : this Mac, CPU, card, switch, speed */
+    kItemSDot    = 11,      /* 11..15 */
+    /* advanced part, below the simple view's bottom edge */
+    kItemQHead   = 16,
+    kItemQRow    = 17,      /* 17..21 : Quick Check rows */
+    kItemQDot    = 22,      /* 22..26 */
+    kItemFHead   = 27,
+    kItemUnused  = 28,      /* was the Full Test button */
+    kItemLight2  = 29,
+    kItemStatus2 = 30,
+    kItemFRow    = 31,      /* 31..32 */
+    kItemFDot    = 33,      /* 33..34 */
+    kItemFNote   = 35,
+    kItemIcon    = 36,      /* the panel's own icon, top right */
+    kItemHelp    = 37       /* "?" circle under it: About box */
+};
+#define kSRows 5
+#define kSimpleBottom 168           /* window bottom, simple view (= 'nrct') */
+#define kAdvBottom    394           /* window bottom, advanced view */
+#ifndef kStartAdvanced              /* emulator test builds can open in Advanced */
+#define kStartAdvanced 0
+#endif
+#define kQRows 5
+#define kFRows 2
+
+/* ---- overall verdicts ---- */
+enum {
+    kNotTested = 0, kWorking, kNotDetected, kInconclusive, kDataError,
+    kNotIIci, kNoMemory, kCardMissing, kCardBad, kCardNoSpeed, kAccelerator,
+    kSlotNoRAM,
+    kLockedOff      /* cache kept off until restart after a failed flush */
+};
+
+/* ---- card RAM test results ---- */
+enum {
+    kCardNotRun = 0, kCardBusError, kCardFloat, kCardPass, kCardDataFail,
+    kCardTagFail, kCardTagNone, kCardSkippedVM,
+    kCardDataBits,      /* data RAM doesn't hold all 32 bits (stuck/missing bit) */
+    kCardTagGap,        /* tag RAM's working bits have a hole (stuck bit) */
+    kCardNoVMInfo,      /* couldn't confirm VM is off: not run */
+    kCardNoCacheOff,    /* cache didn't confirm it switched off: not run */
+    kCardNoLock,        /* restart lock couldn't be set up: not run */
+    kCardPassTagUnknown /* all chips pass, but the tag layout isn't a known card's */
+};
+#define kDataMaskExpected 0xFFFFFFFFUL  /* the cache data path is 32 bits wide */
+/* Apple IIci Cache Card (32 KB), measured on a real card 2026-11-28:
+   8192 x 32-bit data, 2048 x 21-bit tags = 16-byte lines. Address bits
+   4-14 pick the line, so the tag holds address bits 15-31 (tag bits 12-14
+   don't exist); tag bits 8-11 are status bits, most likely one valid bit
+   per longword of the line. Full Test passed green on a real card. */
+#define kApple32KSpan    (32L * 1024)
+#define kApple32KTagMask 0xFFFF8F00UL
+
+#define kSmallBytes      (8L * 1024)
+#define kStride          16L
+#define kReadsPerTest    (512L * 1024)
+#define kRepeats         3
+#define kWorkingRatio    120      /* off/on time x100 >= 1.20 : working */
+#define kAbsentRatio     108      /* <  1.08 : no effect                */
+
+#define gestaltMacIIciType 11
+
+/* CPU clock check: a stock IIci is 25 MHz. A faster CPU means an
+   accelerator in the cache slot (e.g. DayStar PowerCache), whose cache is
+   not an Apple-style card, so the cache tests don't apply. */
+#define kClockIters      20000L
+#define kCyclesPerIter   40L        /* 16 x ADD.L Dn,Dn + SUBQ + BNE, i-cache */
+#ifndef kAccelMHz10                 /* overridable for emulator test builds */
+#define kAccelMHz10      295L       /* >= 29.5 MHz : accelerator */
+#endif
+#define kRBVPortB32 ((volatile unsigned char *)0x50F26000)   /* 32-bit map */
+#define kRBVPortB24 ((volatile unsigned char *)0x00F26000)   /* 24-bit map */
+#define kCardData   ((volatile unsigned long *)0x52000000)
+#define kSlotProbe  ((volatile unsigned char *)0x520F0000)  /* DayStar's probe */
+#define kTT1Card    0x52008607UL  /* $52xxxxxx transparent, cache-inhibited, any FC */
+
+enum { kSlotUnknown = 0, kSlotResponds, kSlotEmpty };
+#define kCardTag    ((volatile unsigned long *)0x52800000)
+#define kMaxSpan    (1024L * 1024)    /* explore up to 1 MB of each aperture */
+
+/* HWPriv selectors (IIci Developer Notes, table 4-2) */
+#define kEnableExtCache  4
+#define kDisableExtCache 5
+#define kFlushExtCache   6
+
+typedef struct {
+    short state, pending, cardPending;
+    short advanced;         /* 0 = simple view, 1 = details */
+    long  machType;
+    unsigned char machName[64];   /* from the System's model-name list */
+    long  mhz10;            /* measured CPU clock x10 */
+    short accel;            /* faster than a stock IIci */
+    short is030;            /* Gestalt 'proc' says 68030 */
+    short slot;             /* kSlot* : read-only probe of $520F0000 */
+    short userMode;         /* VM on (or unknown): programs run in user mode,
+                               so no privileged instructions at all */
+
+    /* RBV */
+    short rbvRead;          /* port B could be read */
+    short rbvBit;           /* -1 = no bit followed enable/disable */
+    short extWasOn;         /* 1 on, 0 off, -1 unknown */
+    short hwSupport;        /* System has HWPriv cache routines (not -502) */
+    unsigned char rbvOn, rbvOff;
+
+    /* speed + main RAM */
+    long  ratio100, onUs, offUs;
+    short mainOK;
+
+    /* card RAM test */
+    short card;
+    unsigned long dMask, tMask;
+    long  dStride, dSpan, tStride, tSpan;
+    long  failOff;
+    unsigned long failGot, failWant;
+    short cacheLeftOff;     /* flush failed after the chip test: cache kept OFF */
+    short offResult;        /* DisableExtCache's D0 before the chip test */
+    short offRBV;           /* RBV port B read after it (-1 = not read) */
+} CacheState, **CacheStateH;
+
+static void MacLine(CacheState *c, Str255 s, short width);
+
+/* ------------------------------------------------------------------ */
+/* low-level helpers                                                    */
+
+/* long ProtectedCall(long (*fn)(void *), void *arg)
+ * Calls fn(arg) with interrupts masked and a temporary bus-error handler.
+ * Returns fn's result (must be >= 0), or -1 if a bus error occurred, in
+ * which case the stack and registers are unwound to the call point.
+ * All addressing is PC-relative so no relocation is needed. */
+extern long ProtectedCall(long (*fn)(void *), void *arg);
+asm(
+"    .text\n"
+"    .even\n"
+"    .globl ProtectedCall\n"
+"ProtectedCall:\n"
+"    movem.l %d2-%d7/%a2-%a6,-(%sp)\n"   /* 44 bytes */
+"    move.l  48(%sp),%a0\n"               /* fn  */
+"    move.l  52(%sp),%d1\n"               /* arg */
+"    lea     pcSR(%pc),%a1\n"
+"    move.w  %sr,(%a1)\n"
+"    ori.w   #0x0700,%sr\n"
+"    movec   %vbr,%a5\n"
+"    lea     pcOld(%pc),%a1\n"
+"    move.l  8(%a5),(%a1)\n"
+"    lea     pcHandler(%pc),%a1\n"
+"    move.l  %a1,8(%a5)\n"
+"    lea     pcSP(%pc),%a1\n"
+"    move.l  %sp,(%a1)\n"
+"    move.l  %d1,-(%sp)\n"
+"    jsr     (%a0)\n"
+"    addq.l  #4,%sp\n"
+"pcDone:\n"
+"    movec   %vbr,%a5\n"
+"    move.l  pcOld(%pc),8(%a5)\n"
+"    move.w  pcSR(%pc),%sr\n"
+"    movem.l (%sp)+,%d2-%d7/%a2-%a6\n"
+"    rts\n"
+"pcHandler:\n"                           /* bus error: drop the frame */
+"    move.l  pcSP(%pc),%sp\n"
+"    moveq   #-1,%d0\n"
+"    bra.s   pcDone\n"
+"    .even\n"
+"pcSP:  .long 0\n"
+"pcOld: .long 0\n"
+"pcSR:  .word 0\n"
+"    .even\n"
+);
+
+static unsigned short IntsOff(void)
+{
+    unsigned short sr;
+    asm volatile("move.w %%sr,%0\n\tori.w #0x0700,%%sr" : "=d"(sr) : : "cc", "memory");
+    return sr;
+}
+
+static void IntsRestore(unsigned short sr)
+{
+    asm volatile("move.w %0,%%sr" : : "d"(sr) : "cc", "memory");
+}
+
+static unsigned long GetSetCACR(unsigned long v)
+{
+    unsigned long old;
+    asm volatile("movec %%cacr,%0\n\tmovec %1,%%cacr" : "=&d"(old) : "d"(v) : "memory");
+    return old;
+}
+
+/* HWPriv with the result code: -502 (hwParamErr) means the System has
+   no routine for that selector - DayStar's FastCache panel uses exactly
+   this (a FlushExtCache call) to decide whether cache control exists. */
+/* Restart lock. After a failed post-test flush the cache may hold junk tags,
+   so it must stay off until restart - even if the panel is closed and
+   reopened. The lock is a Gestalt selector whose function lives in the
+   system heap (so it vanishes at restart). Its response is the address of a
+   flag word in the same block: 0 = armed/open, 1 = cache locked off.
+   It is ARMED and verified before anything is written to the card, so
+   locking it afterwards is a single store that cannot fail. */
+#define kLockSelector 'CCg1'
+
+static volatile long *LockFlag(void)
+{
+    long r;
+    if (Gestalt(kLockSelector, &r) != noErr) return 0;
+    if (r < 0x1000 || (r & 1)) return 0;                /* not ours / not sane */
+    return (volatile long *)r;
+}
+
+static Boolean CacheLocked(void)
+{
+    volatile long *f = LockFlag();
+    return f && *f == 1;
+}
+
+/* Create the lock (open) if needed and check it reads back. */
+static Boolean ArmLock(void)
+{
+    /* pascal OSErr fn(OSType sel, long *resp): *resp = &flag; return noErr */
+    static const unsigned short code[] = {
+        0x43FA, 0x0010,             /* lea     flag(pc),a1  (flag at +18)  */
+        0x206F, 0x0004,             /* movea.l 4(sp),a0     ; response ptr */
+        0x2089,                     /* move.l  a1,(a0)                     */
+        0x205F,                     /* movea.l (sp)+,a0     ; return addr  */
+        0x508F,                     /* addq.l  #8,sp        ; pop params   */
+        0x4257,                     /* clr.w   (sp)         ; noErr        */
+        0x4ED0,                     /* jmp     (a0)                        */
+        0x0000, 0x0000              /* flag: 0 = open, 1 = locked          */
+    };
+    Ptr fn;
+
+#ifdef FAKE_NO_LOCK                 /* emulator test builds only */
+    return false;
+#endif
+    if (LockFlag()) return true;
+    fn = NewPtrSys(sizeof(code));
+    if (!fn) return false;
+    BlockMove(code, fn, sizeof(code));
+    FlushCodeCache();
+    {   /* _NewGestalt is trap $A3AD (D0 = selector, A0 = function). The
+           Retro68 header maps NewGestalt to $A1AD, which is plain Gestalt. */
+        register long d0 asm("d0") = kLockSelector;
+        register long a0 asm("a0") = (long)fn;
+        asm volatile(".short 0xA3AD" : "+d"(d0), "+a"(a0) : : "d1", "d2", "a1", "cc", "memory");
+        if ((short)d0 != noErr) { DisposePtr(fn); return false; }
+    }
+    {
+        volatile long *f = LockFlag();
+        return f == (volatile long *)(fn + 18) && *f == 0;
+    }
+}
+
+/* Close the lock (only ever called after ArmLock succeeded). */
+static void LockCacheOff(void)
+{
+    volatile long *f = LockFlag();
+    if (f) *f = 1;
+}
+
+static short ExtCacheResult(short selector)
+{
+    register long d0 asm("d0") = selector;
+    register long a0 asm("a0") = 0;
+    if (selector == 4 /* EnableExtCache */ && CacheLocked()) return -1;
+    asm volatile(".short 0xA198" : "+d"(d0), "+a"(a0) : : "d1", "d2", "a1", "cc", "memory");
+    return (short)d0;
+}
+
+static void ExtCache(short selector)
+{
+#ifndef SKIP_HWPRIV                 /* emulator bisect builds only */
+    if (selector == 4 /* EnableExtCache */ && CacheLocked()) return;
+    HWPriv(selector, 0);
+#else
+    (void)selector;
+#endif
+}
+
+/* _Microseconds (System 7): hi in A0, lo in D0. */
+static unsigned long MicrosLo(void)
+{
+    register unsigned long lo asm("d0");
+    asm volatile(".short 0xA193" : "=d"(lo) : : "d1", "d2", "a0", "a1", "cc");
+    return lo;
+}
+
+/* 68030 transparent translation register 1. Mapping $52xxxxxx through
+   TT1 (as DayStar's Power Central does) reaches the cache slot's address
+   space without SwapMMUMode, so it works in 24-bit mode too. */
+static unsigned long GetTT1(void)
+{
+    unsigned long v;
+    asm volatile("pmove %%tt1,%0" : "=m"(v) : : "memory");
+    return v;
+}
+
+static void SetTT1(unsigned long v)
+{
+    asm volatile("pmove %0,%%tt1" : : "m"(v) : "memory");
+}
+
+/* Run fn with $52xxxxxx mapped through TT1, interrupts off, under the
+   bus-error guard. TT1 is restored even after a bus error. 68030 only. */
+static long Run52(long (*fn)(void *), void *arg)
+{
+    unsigned short sr = IntsOff();
+    unsigned long old = GetTT1();
+    long r;
+    SetTT1(kTT1Card);
+    r = ProtectedCall(fn, arg);
+    SetTT1(old);
+    IntsRestore(sr);
+    return r;
+}
+
+static long SlotProbeFn(void *p)
+{
+    (void)p;
+    (void)*kSlotProbe;
+    return 0;
+}
+
+/* Time kClockIters passes of a register-only loop (runs from the 68030
+   instruction cache, no data accesses). Returns elapsed microseconds. */
+static unsigned long ClockLoop(void)
+{
+    long n = kClockIters;
+    unsigned long t0 = MicrosLo(), t1;
+    asm volatile(
+        "1:\n\t"
+        "add.l %%d1,%%d2\n\tadd.l %%d1,%%d2\n\tadd.l %%d1,%%d2\n\tadd.l %%d1,%%d2\n\t"
+        "add.l %%d1,%%d2\n\tadd.l %%d1,%%d2\n\tadd.l %%d1,%%d2\n\tadd.l %%d1,%%d2\n\t"
+        "add.l %%d1,%%d2\n\tadd.l %%d1,%%d2\n\tadd.l %%d1,%%d2\n\tadd.l %%d1,%%d2\n\t"
+        "add.l %%d1,%%d2\n\tadd.l %%d1,%%d2\n\tadd.l %%d1,%%d2\n\tadd.l %%d1,%%d2\n\t"
+        "subq.l #1,%0\n\t"
+        "bne.s 1b"
+        : "+d"(n) : : "d1", "d2", "cc");
+    t1 = MicrosLo();
+    return t1 - t0;
+}
+
+/* CPU clock in MHz x10, best of 5 runs (interrupts only make runs slower). */
+static long MeasureMHz10(void)
+{
+    unsigned long best = 0xFFFFFFFFUL, t;
+    short r;
+    ClockLoop();
+    for (r = 0; r < 5; r++) {
+        t = ClockLoop();
+        if (t < best) best = t;
+    }
+    if (!best) return 0;
+    return (long)((kCyclesPerIter * kClockIters * 10UL + best / 2) / best);
+}
+
+
+/* ------------------------------------------------------------------ */
+/* string helpers                                                       */
+
+static void PSetC(Str255 d, const char *s)
+{
+    unsigned char n = 0;
+    while (*s && n < 255) d[++n] = (unsigned char)*s++;
+    d[0] = n;
+}
+
+static void PCatC(Str255 d, const char *s)
+{
+    unsigned char n = d[0];
+    while (*s && n < 255) d[++n] = (unsigned char)*s++;
+    d[0] = n;
+}
+
+static void PCatNum(Str255 d, long v)
+{
+    Str255 t;
+    unsigned char n = d[0], i;
+    NumToString(v, t);
+    for (i = 1; i <= t[0] && n < 255; i++) d[++n] = t[i];
+    d[0] = n;
+}
+
+static void PCatFixed2(Str255 d, long v)
+{
+    long frac = v % 100;
+    PCatNum(d, v / 100);
+    PCatC(d, ".");
+    if (frac < 10) PCatC(d, "0");
+    PCatNum(d, frac);
+}
+
+static void PCatHex(Str255 d, unsigned long v, short digits)
+{
+    char buf[12];
+    short i;
+    for (i = digits - 1; i >= 0; i--) {
+        buf[i] = "0123456789ABCDEF"[v & 15];
+        v >>= 4;
+    }
+    buf[digits] = 0;
+    PCatC(d, "$");
+    PCatC(d, buf);
+}
+
+static short BitCount(unsigned long v)
+{
+    short n = 0;
+    while (v) { n += (short)(v & 1); v >>= 1; }
+    return n;
+}
+
+/* ------------------------------------------------------------------ */
+/* RBV status                                                           */
+
+/* Read RBV port B in whatever addressing mode is current - never switch
+   modes for this, because with Virtual Memory on (24-bit) a mode switch
+   unmaps the running code. Guarded against bus errors. */
+static long ReadRBVFn(void *p)
+{
+    *(unsigned char *)p = (*(volatile Byte *)0x0CB2) ? *kRBVPortB32 : *kRBVPortB24;
+    return 0;
+}
+
+static long ReadRBV(unsigned char *v)
+{
+    unsigned short sr = IntsOff();
+    long r = ProtectedCall(ReadRBVFn, v);
+    IntsRestore(sr);
+    return r;
+}
+
+static void CheckRBV(CacheStateH h)
+{
+    unsigned char a = 0, off = 0, on = 0, diff;
+    short bit;
+
+    (*h)->rbvRead = 0;
+    (*h)->rbvBit = -1;
+    (*h)->extWasOn = -1;
+    (*h)->hwSupport = 1;
+#ifdef SKIP_RBV                     /* emulator bisect builds only */
+    return;
+#endif
+
+    /* Does the System implement the cache calls at all? (flush is harmless) */
+    if (ExtCacheResult(kFlushExtCache) == -502) {
+        (*h)->hwSupport = 0;
+        return;
+    }
+
+    if ((*h)->userMode) {
+        /* can't read the RBV (needs the bus-error guard): switch state
+           unknown; the timing below turns it off and back ON */
+        return;
+    }
+    if (ReadRBV(&a) < 0) return;
+    (*h)->rbvRead = 1;
+
+    ExtCache(kDisableExtCache);
+    ReadRBV(&off);
+    ExtCache(kFlushExtCache);
+    ExtCache(kEnableExtCache);
+    ReadRBV(&on);
+
+    (*h)->rbvOn = on;
+    (*h)->rbvOff = off;
+    diff = (unsigned char)(on ^ off);
+    for (bit = 0; bit < 8; bit++)
+        if (diff & (1 << bit)) break;
+
+    if (bit < 8) {
+        (*h)->rbvBit = bit;
+        (*h)->extWasOn = ((a ^ on) & (1 << bit)) ? 0 : 1;
+        if (!(*h)->extWasOn) ExtCache(kDisableExtCache);   /* put it back */
+    }
+    else {
+        /* No bit moved (e.g. an emulator): fall back to the documented bit.
+           RBV port B bit 0 = vCDis, 1 = cache card disabled (Guide to the
+           Macintosh Family Hardware p.174; Linux VIA2B_vCDis, NetBSD
+           DB2O_vCDis). Left enabled, the system default. */
+        (*h)->rbvBit = -2;
+        (*h)->extWasOn = (a & 0x01) ? 0 : 1;
+        if (!(*h)->extWasOn) ExtCache(kDisableExtCache);   /* put it back */
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* speed + main RAM                                                     */
+
+static unsigned long TimeReads(volatile long *buf, long bytes, long reads)
+{
+    long linesPerPass = bytes / kStride;
+    long passes = reads / linesPerPass;
+    unsigned long t0, t1;
+    long p;
+
+    t0 = MicrosLo();
+    for (p = 0; p < passes; p++) {
+        volatile long *q = buf;
+        long i;
+        for (i = linesPerPass >> 3; i; i--) {
+            (void)q[0];  (void)q[4];  (void)q[8];  (void)q[12];
+            (void)q[16]; (void)q[20]; (void)q[24]; (void)q[28];
+            q += 32;
+        }
+    }
+    t1 = MicrosLo();
+    return t1 - t0;
+}
+
+static unsigned long BestOf(volatile long *buf)
+{
+    unsigned long best = 0xFFFFFFFFUL, t;
+    short r;
+    TimeReads(buf, kSmallBytes, kSmallBytes / kStride);     /* warm up */
+    for (r = 0; r < kRepeats; r++) {
+        t = TimeReads(buf, kSmallBytes, kReadsPerTest);
+        if (t < best) best = t;
+    }
+    return best;
+}
+
+static Boolean MainRAMTest(volatile long *buf, long bytes)
+{
+    long n = bytes / 4, i, pass;
+    for (pass = 0; pass < 2; pass++) {
+        for (i = 0; i < n; i++) {
+            long v = (long)(0xA5C30F96UL ^ (unsigned long)(i * 0x9E3779B1UL));
+            buf[i] = pass ? ~v : v;
+        }
+        for (i = 0; i < n; i++) {
+            long v = (long)(0xA5C30F96UL ^ (unsigned long)(i * 0x9E3779B1UL));
+            if (pass) v = ~v;
+            if (buf[i] != v || buf[i] != v) return false;
+        }
+    }
+    return true;
+}
+
+/* ------------------------------------------------------------------ */
+/* card RAM test (runs in 32-bit mode, interrupts off, bus-error guard) */
+
+typedef struct {
+    short result;
+    unsigned long dMask, tMask;
+    long dStride, dSpan, tStride, tSpan;
+    long failOff;
+    unsigned long failGot, failWant;
+} CardTest;
+
+#define AT(base, off) (*(volatile unsigned long *)((volatile char *)(base) + (off)))
+
+/* Which bits of the longword at base hold what is written? 'other' is
+   written in between so a floating bus can't echo the value back. */
+static unsigned long LearnMask(volatile unsigned long *base, volatile unsigned long *other)
+{
+    unsigned long r1, r2;
+    base[0] = 0xFFFFFFFFUL; other[0] = 0;            r1 = base[0];
+    base[0] = 0;            other[0] = 0xFFFFFFFFUL; r2 = base[0];
+    return r1 & ~r2;
+}
+
+/* Learn the address stride (smallest offset that is a separate location)
+   and the span (offset where the addresses wrap back onto entry 0). */
+static void LearnLayout(volatile unsigned long *base, volatile unsigned long *other,
+                        unsigned long mask, long *stride, long *span)
+{
+    unsigned long v = 0xA5C35A3CUL & mask, w = ~v & mask;
+    long s;
+    if (v == 0) { v = mask; w = 0; }
+    *stride = 0;
+    *span = kMaxSpan;
+    for (s = 4; s <= kMaxSpan; s <<= 1) {
+        Boolean alias;
+        base[0] = v;
+        AT(base, s) = w;
+        other[0] = ~v;
+        alias = (base[0] & mask) != v;
+        if (!*stride) {
+            if (!alias) *stride = s;
+        } else if (alias) {
+            *span = s;
+            break;
+        }
+    }
+}
+
+/* Pattern test; returns false and fills failOff/got/want on a mismatch. */
+static Boolean PatternTest(volatile unsigned long *base, long stride, long span,
+                           unsigned long mask, CardTest *t)
+{
+    static const unsigned long pats[4] = {
+        0x00000000UL, 0xFFFFFFFFUL, 0xAAAAAAAAUL, 0x55555555UL };
+    long n = span / stride, i;
+    short p;
+
+    for (p = 0; p < 6; p++) {
+        for (i = 0; i < n; i++) {
+            unsigned long v = p < 4 ? pats[p]
+                            : (0x5A5AA5A5UL ^ (unsigned long)(i * 0x9E3779B1UL));
+            if (p == 5) v = ~v;
+            AT(base, i * stride) = v & mask;
+        }
+        for (i = 0; i < n; i++) {
+            unsigned long v = p < 4 ? pats[p]
+                            : (0x5A5AA5A5UL ^ (unsigned long)(i * 0x9E3779B1UL));
+            unsigned long got;
+            if (p == 5) v = ~v;
+            v &= mask;
+            got = AT(base, i * stride) & mask;
+            if (got != v) {
+                t->failOff = i * stride;
+                t->failGot = got;
+                t->failWant = v;
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+static long CardTestFn(void *p)
+{
+    CardTest *t = (CardTest *)p;
+    volatile unsigned long *d = kCardData, *g = kCardTag;
+
+    (void)d[0];     /* first touch: a bus error here means nothing answered */
+
+    t->dMask = LearnMask(d, g);
+    if (t->dMask == 0) { t->result = kCardFloat; return 0; }
+    /* A stuck bit would drop out of the learned mask and then never be
+       tested, so the data RAM must hold all 32 bits before anything passes. */
+    if (t->dMask != kDataMaskExpected) { t->result = kCardDataBits; return 0; }
+
+    LearnLayout(d, g, t->dMask, &t->dStride, &t->dSpan);
+    if (t->dStride == 0) { t->result = kCardFloat; return 0; }
+
+    if (!PatternTest(d, t->dStride, t->dSpan, t->dMask, t)) {
+        t->result = kCardDataFail; return 0;
+    }
+
+    (void)g[0];
+    t->tMask = LearnMask(g, d);
+    if (t->tMask == 0) { t->result = kCardTagNone; return 0; }
+    /* A direct-mapped cache of dSpan bytes indexes lines with the address
+       bits below dSpan, so its tag stores only the address bits from
+       log2(dSpan) up (bits below that are status bits, e.g. valid bits).
+       The address part must start exactly there and be one unbroken run:
+       a hole means a stuck bit. (A missing top bit can't be told apart
+       from a narrower tag, so an unknown layout stays "unconfirmed".) */
+    {
+        short sh = 0;
+        unsigned long addr, a, low;
+        while (sh < 31 && (1L << sh) < t->dSpan) sh++;
+        addr = 0xFFFFFFFFUL << sh;
+        a = t->tMask & addr;
+        low = a & (~a + 1);
+        if (a == 0 || low != (1UL << sh) || ((a + low) & a) != 0) {
+            t->result = kCardTagGap; return 0;
+        }
+    }
+
+    LearnLayout(g, d, t->tMask, &t->tStride, &t->tSpan);
+    if (t->tStride == 0) { t->result = kCardTagNone; return 0; }
+
+    if (!PatternTest(g, t->tStride, t->tSpan, t->tMask, t)) {
+        t->result = kCardTagFail; return 0;
+    }
+    t->result = (t->dSpan == kApple32KSpan && t->tMask == kApple32KTagMask)
+                ? kCardPass : kCardPassTagUnknown;
+    return 0;
+}
+
+/* After DisableExtCache: does the hardware agree? Uses the RBV bit found
+   by CheckRBV (or the documented bit 0 = disabled). With no RBV reading,
+   only the call's own result can be used. */
+static Boolean CacheReadsOff(CacheStateH h)
+{
+    unsigned char pb;
+    short bit = (*h)->rbvBit;
+    (*h)->offRBV = -1;
+    /* Only a bit that was SEEN to follow enable/disable can confirm it; with
+       none (rbvBit -1, or -2 = documented bit 0 assumed, e.g. in an emulator)
+       the call's own result is all there is. */
+    if (!(*h)->rbvRead || bit < 0) return true;
+    if (ReadRBV(&pb) < 0) return false;
+    (*h)->offRBV = pb;
+    return (pb & (1 << bit)) == ((*h)->rbvOff & (1 << bit));
+}
+
+static void RunCardTest(CacheStateH h)
+{
+    CardTest t;
+    long vm = 0;
+    unsigned long cacr;
+    CursHandle watch;
+
+    (*h)->card = kCardNotRun;
+    if ((*h)->machType != gestaltMacIIciType || !(*h)->is030 || (*h)->accel) return;
+
+    (*h)->cacheLeftOff = 0;
+    if (CacheLocked()) { (*h)->cacheLeftOff = 1; return; }
+
+    /* Writes into the card are only safe with VM confirmed off. */
+    if (Gestalt(gestaltVMAttr, &vm) != noErr) { (*h)->card = kCardNoVMInfo; return; }
+    if (vm & 1) { (*h)->card = kCardSkippedVM; return; }
+
+    /* The restart lock must exist before anything is written, so a failed
+       flush afterwards can always keep the cache off. */
+    if (!ArmLock()) { (*h)->card = kCardNoLock; return; }
+
+    /* The external cache must confirm it is off - the call succeeds, and the
+       RBV bit (when we found one) reads as "disabled" - or nothing is written. */
+    (*h)->offResult = ExtCacheResult(kDisableExtCache);
+    if ((*h)->offResult != 0 || !CacheReadsOff(h)) {
+        if ((*h)->extWasOn != 0) { ExtCache(kFlushExtCache); ExtCache(kEnableExtCache); }
+        (*h)->card = kCardNoCacheOff;
+        return;
+    }
+
+    watch = GetCursor(watchCursor);
+    if (watch) SetCursor(*watch);
+
+    t.result = kCardNotRun;
+    t.dMask = t.tMask = 0;
+    t.dStride = t.dSpan = t.tStride = t.tSpan = 0;
+    t.failOff = 0; t.failGot = t.failWant = 0;
+
+    /* External cache is off (checked above); 68030 data cache off too, so
+       every access goes to the card's RAM itself. */
+    {
+        unsigned short sr = IntsOff();
+        cacr = GetSetCACR(0);
+        GetSetCACR((cacr & ~0x0100UL) | 0x0800UL);    /* DE off, clear D-cache */
+        IntsRestore(sr);
+    }
+
+    if (Run52(CardTestFn, &t) < 0)
+        t.result = kCardBusError;
+
+    {
+        unsigned short sr = IntsOff();
+        GetSetCACR(cacr | 0x0800UL);                    /* restore, clear D-cache */
+        IntsRestore(sr);
+    }
+
+    /* We wrote over the tags and data: the cache may only come back on after
+       a flush that succeeds. If it fails, leave the cache off. */
+#ifdef FAKE_FLUSH_FAIL                  /* emulator test builds only */
+    if (1) {
+#else
+    if (ExtCacheResult(kFlushExtCache) != 0) {
+#endif
+        (*h)->cacheLeftOff = 1;
+        LockCacheOff();                 /* until restart, whatever else runs */
+    } else if ((*h)->extWasOn != 0) {
+        ExtCache(kEnableExtCache);
+    }
+
+    (*h)->card    = t.result;
+    (*h)->dMask   = t.dMask;   (*h)->tMask   = t.tMask;
+    (*h)->dStride = t.dStride; (*h)->dSpan   = t.dSpan;
+    (*h)->tStride = t.tStride; (*h)->tSpan   = t.tSpan;
+    (*h)->failOff = t.failOff;
+    (*h)->failGot = t.failGot; (*h)->failWant = t.failWant;
+    InitCursor();
+}
+
+/* ------------------------------------------------------------------ */
+/* automatic test                                                       */
+
+/* Verdict of the Quick Check section (never uses the card RAM test). */
+static void Verdict(CacheStateH h)
+{
+    CacheState *c = *h;
+    if (c->machType != gestaltMacIIciType) { c->state = kNotIIci; return; }
+    if (c->state == kNoMemory || c->state == kLockedOff) return;
+    if (!c->is030) { c->state = kAccelerator; return; }
+    if (!c->mainOK) { c->state = kDataError; return; }
+    if (c->accel) { c->state = kAccelerator; return; }
+    /* The speed-up is measured; the probe only says whether $520F0000
+       answered (a card need not decode it), so speed decides first. */
+    if (c->ratio100 >= kWorkingRatio)      c->state = kWorking;
+    else if (c->ratio100 >= kAbsentRatio)  c->state = kInconclusive;
+    else if (c->slot == kSlotEmpty)        c->state = kCardMissing;
+    else if (c->slot == kSlotResponds)     c->state = kCardNoSpeed;
+    else                                   c->state = kNotDetected;
+}
+
+/* Verdict of the Full Test section. */
+enum {
+    kFullNotRun = 0, kFullRunning, kFullUnavailable, kFullEmptySlot, kFullVM,
+    kFullNoCard, kFullNoRAM, kFullFailed, kFullPass, kFullNoAccess,
+    kFullPassTagUnconfirmed,    /* data verified; tag width not yet known */
+    kFullNotSafe,               /* VM or cache-off not confirmed: not run */
+    kFullLeftOff                /* flush failed: cache left switched off */
+};
+
+static short FullVerdict(CacheState *c)
+{
+    if (c->cardPending) return kFullRunning;
+    if (c->cacheLeftOff) return kFullLeftOff;
+    if (c->state != kNotTested && c->machType == gestaltMacIIciType &&
+        (c->accel || !c->is030))       return kFullUnavailable;
+    if (c->state != kNotTested && c->slot == kSlotEmpty && c->card == kCardNotRun &&
+        c->ratio100 < kWorkingRatio)
+                                       return kFullEmptySlot;
+    switch (c->card) {
+        case kCardSkippedVM:  return kFullVM;
+        case kCardBusError:
+        case kCardFloat:
+            /* Apple's test window is optional for card makers: if the cache
+               clearly works, the card just doesn't offer chip-test access. */
+            if (c->ratio100 >= kWorkingRatio) return kFullNoAccess;
+            return (c->card == kCardFloat && c->slot == kSlotResponds)
+                   ? kFullNoRAM : kFullNoCard;
+        case kCardDataFail:
+        case kCardDataBits:
+        case kCardTagFail:
+        case kCardTagGap:
+        case kCardTagNone:    return kFullFailed;
+        case kCardNoVMInfo:
+        case kCardNoLock:
+        case kCardNoCacheOff: return kFullNotSafe;
+        /* All chips pass. Green only when the tag layout is the measured
+           Apple 32K card's; any other card's layout stays unconfirmed. */
+        case kCardPass:           return kFullPass;
+        case kCardPassTagUnknown: return kFullPassTagUnconfirmed;
+    }
+    return kFullNotRun;
+}
+
+/* Model names by Gestalt machine ID (Apple's Gestalt.h). System 7.5's own
+   list ('STR#' -16395) only holds family names such as "Macintosh", so
+   that is used only for IDs missing here. */
+static const struct { unsigned char id; const char *name; } kModels[] = {
+    {1, "Macintosh 128K/512K"}, {2, "Macintosh XL"}, {3, "Macintosh 512Ke"},
+    {4, "Macintosh Plus"}, {5, "Macintosh SE"}, {6, "Macintosh II"},
+    {7, "Macintosh IIx"}, {8, "Macintosh IIcx"}, {9, "Macintosh SE/30"},
+    {10, "Macintosh Portable"}, {11, "Macintosh IIci"}, {13, "Macintosh IIfx"},
+    {17, "Macintosh Classic"}, {18, "Macintosh IIsi"}, {19, "Macintosh LC"},
+    {20, "Macintosh Quadra 900"}, {21, "PowerBook 170"},
+    {22, "Macintosh Quadra 700"}, {23, "Macintosh Classic II"},
+    {24, "PowerBook 100"}, {25, "PowerBook 140"}, {26, "Macintosh Quadra 950"},
+    {27, "Macintosh LC III"}, {29, "PowerBook Duo 210"},
+    {30, "Macintosh Centris 650"}, {32, "PowerBook Duo 230"},
+    {33, "PowerBook 180"}, {34, "PowerBook 160"}, {35, "Macintosh Quadra 800"},
+    {36, "Macintosh Quadra 650"}, {37, "Macintosh LC II"},
+    {38, "PowerBook Duo 250"}, {44, "Macintosh IIvi"}, {48, "Macintosh IIvx"},
+    {49, "Macintosh Color Classic"}, {52, "Macintosh Centris 610"},
+    {53, "Macintosh Quadra 610"}, {60, "Macintosh Centris 660AV"},
+    {0, 0}
+};
+
+#define kMachineNameStrID (-16395)
+static void MachineName(long id, unsigned char *out)
+{
+    short i;
+    Handle sh;
+
+    out[0] = 0;
+    for (i = 0; kModels[i].id; i++)
+        if (kModels[i].id == id) { PSetC(out, kModels[i].name); return; }
+
+    /* not in the table: the System's family name, without its leading spaces */
+    sh = GetResource('STR#', kMachineNameStrID);
+    if (sh && *sh && id > 0) {
+        unsigned char *p = (unsigned char *)*sh;
+        short count = (short)((p[0] << 8) | p[1]);
+        p += 2;
+        if (id <= count) {
+            unsigned char n, *q;
+            for (i = 1; i < id; i++) p += p[0] + 1;
+            n = p[0]; q = p + 1;
+            while (n && *q == ' ') { q++; n--; }
+            if (n > 63) n = 63;
+            BlockMove(q, out + 1, n);
+            out[0] = n;
+        }
+    }
+}
+
+static void RunTest(CacheStateH h)
+{
+    long mach = 0;
+    Ptr buf;
+    CursHandle watch;
+    unsigned long on, off;
+
+    if (Gestalt(gestaltMachineType, &mach) != noErr) mach = 0;
+#ifdef kFakeMach                /* emulator test builds: pretend to be another Mac */
+    mach = kFakeMach;
+#endif
+    (*h)->machType = mach;
+    {
+        unsigned char name[64];
+        MachineName(mach, name);
+        BlockMove(name, (*h)->machName, name[0] + 1);
+    }
+    (*h)->ratio100 = 0;
+    (*h)->onUs = (*h)->offUs = 0;
+    (*h)->mainOK = 1;
+    (*h)->state = kNotTested;
+
+    if (mach != gestaltMacIIciType) { Verdict(h); return; }
+
+    /* CPU: a 68040 can only be an accelerator, and must not run the
+       68030-only code below (PMOVE, CACR bits). */
+    {
+        long proc = 0;
+        if (Gestalt(gestaltProcessorType, &proc) != noErr) proc = 0;
+        (*h)->is030 = (proc == 4);                  /* gestalt68030 */
+    }
+    (*h)->mhz10 = MeasureMHz10();
+    (*h)->accel = !(*h)->is030 || (*h)->mhz10 >= kAccelMHz10;
+    (*h)->slot = kSlotUnknown;
+    if (!(*h)->is030) { Verdict(h); return; }
+
+    /* With Virtual Memory on, System 7 runs programs in USER mode: moving to
+       SR, MOVEC (VBR/CACR) and PMOVE (TT1) then crash with a privilege
+       violation (error 7). Only Toolbox calls are safe there. An unknown VM
+       state is treated the same way. */
+    {
+        long vm = 0;
+        (*h)->userMode = !(Gestalt(gestaltVMAttr, &vm) == noErr && !(vm & 1));
+    }
+
+    /* After a failed flush the cache stays off until restart: no switching,
+       no timing, no chip test. */
+    if (CacheLocked()) {
+        (*h)->state = kLockedOff;
+        (*h)->cacheLeftOff = 1;
+        (*h)->extWasOn = 0;
+        return;
+    }
+
+    /* Read-only slot probe, as DayStar's Power Central does on every IIci
+       at startup: a guarded byte read at $520F0000 through TT1. A bus error
+       means nothing in the cache slot answers. */
+    if (!(*h)->userMode)
+        (*h)->slot = Run52(SlotProbeFn, 0) < 0 ? kSlotEmpty : kSlotResponds;
+
+    /* The on/off timing below also suits a 68030 DayStar PowerCache:
+       Power Central itself switches that cache with HWPriv 4/5. */
+
+    buf = NewPtr(kSmallBytes);
+    if (!buf) { (*h)->state = kNoMemory; return; }
+
+    watch = GetCursor(watchCursor);
+    if (watch) SetCursor(*watch);
+
+    CheckRBV(h);                     /* leaves the cache in its original state */
+
+    /* time with the cache on, then off, then restore */
+    if ((*h)->extWasOn != 1) { ExtCache(kFlushExtCache); ExtCache(kEnableExtCache); }   /* off or unknown */
+    on = BestOf((volatile long *)buf);
+    (*h)->mainOK = MainRAMTest((volatile long *)buf, kSmallBytes);
+    ExtCache(kDisableExtCache);
+    off = BestOf((volatile long *)buf);
+    if ((*h)->extWasOn != 0) { ExtCache(kFlushExtCache); ExtCache(kEnableExtCache); }
+
+    (*h)->onUs = (long)on;
+    (*h)->offUs = (long)off;
+    (*h)->ratio100 = on ? (long)((off * 100UL + on / 2) / on) : 0;
+
+    DisposePtr(buf);
+    InitCursor();
+    Verdict(h);
+}
+
+/* ------------------------------------------------------------------ */
+/* display                                                              */
+
+static void SetItemText(DialogPtr d, short numItems, short item, Str255 s)
+{
+    short type; Handle ih; Rect r;
+    GetDialogItem(d, numItems + item, &type, &ih, &r);
+    if (ih) SetDialogItemText(ih, s);
+}
+
+static void PaintLight(DialogPtr d, short numItems, short item, long fill)
+{
+    short type; Handle ih; Rect r;
+    GetDialogItem(d, numItems + item, &type, &ih, &r);
+    ForeColor(fill);
+    PaintOval(&r);
+    ForeColor(blackColor);
+    FrameOval(&r);
+}
+
+/* Each section has a big light plus one dot per row:
+   green = good, red = problem, yellow = unclear,
+   blue = accelerator, white = not tested / not applicable. */
+typedef struct {
+    long  qLight, fLight;
+    long  qDot[kQRows], fDot[kFRows];
+} Colors;
+
+static void QuickRows(CacheState *c, Str255 txt[kQRows], long dot[kQRows])
+{
+    Boolean tested = c->state != kNotTested;
+    Boolean ci = c->machType == gestaltMacIIciType;
+    short i;
+
+    for (i = 0; i < kQRows; i++) { txt[i][0] = 0; dot[i] = whiteColor; }
+    if (tested && !ci) MacLine(c, txt[0], 305);
+    if (!tested || !ci) return;
+
+    /* 0: is anything physically in the slot? */
+    if (c->slot == kSlotResponds) {
+        PSetC(txt[0], "Probe read at $520F0000: answered");
+        dot[0] = greenColor;
+    } else if (c->slot == kSlotEmpty) {
+        /* no response: empty slot, dead card, or a card that doesn't decode
+           this address - only red when there is no speed-up either */
+        PSetC(txt[0], "Probe read at $520F0000: no response");
+        dot[0] = c->ratio100 >= kWorkingRatio ? whiteColor : redColor;
+    } else {
+        PSetC(txt[0], c->userMode ? "Probe read: skipped - VM is on"
+                                  : "Probe read: not checked");
+    }
+
+    if (c->state == kLockedOff) {
+        PSetC(txt[0], "A chip test's flush failed, so the cache");
+        PSetC(txt[1], "stays OFF until restart: nothing switched");
+        dot[1] = redColor;
+        PSetC(txt[4], "CPU: 68030 - restart, then Run Test");
+        return;
+    }
+
+    /* 1: is the Mac's cache switch on? */
+    if (!c->is030) {
+        PSetC(txt[1], "Cache switched on: not checked");
+    } else if (!c->hwSupport) {
+        PSetC(txt[1], "Cache switch: System has no control calls");
+        dot[1] = redColor;
+    } else if (c->rbvBit == -2) {
+        PSetC(txt[1], c->extWasOn ? "Cache switched on: yes" : "Cache switched on: NO");
+        PCatC(txt[1], "  (RBV bit 0, assumed)");
+        dot[1] = c->extWasOn ? greenColor : redColor;
+    } else if (c->rbvBit >= 0) {
+        PSetC(txt[1], c->extWasOn ? "Cache switched on: yes" : "Cache switched on: NO");
+        PCatC(txt[1], "  (RBV bit ");
+        PCatNum(txt[1], c->rbvBit);
+        PCatC(txt[1], ")");
+        dot[1] = c->extWasOn ? greenColor : redColor;
+    } else {
+        PSetC(txt[1], c->userMode ? "Cache switch: not read - VM is on"
+                                  : "Cache switched on: can't tell (no RBV bit)");
+        dot[1] = yellowColor;
+    }
+
+    /* 2: does the cache make memory faster? */
+    if (!c->is030 || c->state == kNoMemory) {
+        PSetC(txt[2], "Speed-up from cache: not checked");
+    } else {
+        PSetC(txt[2], "Speed-up from cache: ");
+        PCatFixed2(txt[2], c->ratio100);
+        PCatC(txt[2], "x");
+        if (c->ratio100 >= kWorkingRatio) {
+            PCatC(txt[2], " (good)");
+            dot[2] = greenColor;
+        } else if (c->ratio100 >= kAbsentRatio) {
+            PCatC(txt[2], " (small; good is 1.20x)");
+            dot[2] = yellowColor;
+        } else if (c->accel) {
+            PCatC(txt[2], " (accelerator's cache didn't switch)");
+        } else {
+            PCatC(txt[2], " (none; good is 1.20x)");
+            dot[2] = redColor;
+        }
+    }
+
+    /* 3: does data come back correctly through the cache? */
+    if (!c->is030 || c->state == kNoMemory) {
+        PSetC(txt[3], "Data read through cache: not checked");
+    } else if (c->mainOK) {
+        PSetC(txt[3], "Data read through cache: correct");
+        dot[3] = greenColor;
+    } else {
+        PSetC(txt[3], "Data read through cache: WRONG");
+        dot[3] = redColor;
+    }
+
+    /* 4: stock CPU or accelerator? */
+    if (!c->is030) {
+        PSetC(txt[4], "CPU: not a 68030 - an accelerator");
+        dot[4] = blueColor;
+    } else {
+        PSetC(txt[4], "CPU ");
+        PCatNum(txt[4], (c->mhz10 + 5) / 10);
+        PCatC(txt[4], " MHz: ");
+        if (c->accel) {
+            PCatC(txt[4], "accelerator (e.g. DayStar)");
+            dot[4] = blueColor;
+        } else {
+            PCatC(txt[4], "stock IIci, ");
+            PCatC(txt[4], (*(volatile Byte *)0x0CB2) ? "32-bit" : "24-bit");
+            dot[4] = greenColor;
+        }
+    }
+}
+
+static void DescribeRAM(Str255 s, const char *label, long stride, long span,
+                        unsigned long mask)
+{
+    long entries = stride ? span / stride : 0;
+    PSetC(s, label);
+    if (span >= kMaxSpan) PCatC(s, "\xB3");             /* >= */
+    PCatNum(s, entries);
+    PCatC(s, "x");
+    PCatNum(s, BitCount(mask));
+    PCatC(s, " bit");
+}
+
+static void FullRows(CacheState *c, Str255 txt[kFRows], long dot[kFRows])
+{
+    short i;
+    for (i = 0; i < kFRows; i++) { txt[i][0] = 0; dot[i] = whiteColor; }
+
+    if (FullVerdict(c) == kFullNoAccess) {
+        PSetC(txt[0], "Data RAM: not reachable for testing");
+        PSetC(txt[1], "Tag RAM: not reachable for testing");
+        return;
+    }
+    switch (c->card) {
+        case kCardSkippedVM:
+            PSetC(txt[0], "Turn VM off: Memory control panel,");
+            PSetC(txt[1], "Virtual Memory Off, restart, Run Test");
+            dot[0] = yellowColor;
+            break;
+        case kCardNoVMInfo:
+            PSetC(txt[0], "System didn't say whether VM is on,");
+            PSetC(txt[1], "so nothing was written to the card");
+            dot[0] = yellowColor;
+            break;
+        case kCardNoLock:
+            PSetC(txt[0], "No system memory for the restart lock,");
+            PSetC(txt[1], "so nothing was written to the card");
+            dot[0] = yellowColor;
+            break;
+        case kCardNoCacheOff:
+            PSetC(txt[0], "Cache didn't confirm off: call ");
+            PCatNum(txt[0], c->offResult);
+            if (c->offRBV >= 0) {
+                PCatC(txt[0], ", RBV ");
+                PCatHex(txt[0], (unsigned long)c->offRBV, 2);
+                PCatC(txt[0], " (off ");
+                PCatHex(txt[0], (unsigned long)c->rbvOff, 2);
+                PCatC(txt[0], ")");
+            }
+            PSetC(txt[1], "so nothing was written to the card");
+            dot[0] = yellowColor;
+            break;
+        case kCardDataBits:
+            PSetC(txt[0], "Data RAM: only bits ");
+            PCatHex(txt[0], c->dMask, 8);
+            PCatC(txt[0], " store");
+            dot[0] = redColor;
+            PSetC(txt[1], "Tag RAM: not tested (data RAM failed)");
+            break;
+        case kCardTagGap:
+            DescribeRAM(txt[0], "Data RAM ", c->dStride, c->dSpan, c->dMask);
+            PCatC(txt[0], ": all patterns OK");
+            dot[0] = greenColor;
+            PSetC(txt[1], "Tag RAM: address bit missing ");
+            PCatHex(txt[1], c->tMask, 8);
+            PCatC(txt[1], " - stuck?");
+            dot[1] = redColor;
+            break;
+        case kCardBusError:
+            PSetC(txt[0], "Data RAM: no response");
+            dot[0] = redColor;
+            PSetC(txt[1], "Tag RAM: not tested (no response)");
+            break;
+        case kCardFloat:
+            PSetC(txt[0], "Data RAM: stores nothing");
+            dot[0] = redColor;
+            PSetC(txt[1], "Tag RAM: not tested (data RAM failed)");
+            break;
+        case kCardDataFail:
+            PSetC(txt[0], "Data RAM: BAD at +");
+            PCatHex(txt[0], c->failOff, 5);
+            PCatC(txt[0], " read ");
+            PCatHex(txt[0], c->failGot, 8);
+            dot[0] = redColor;
+            PSetC(txt[1], "Tag RAM: not tested (data RAM failed)");
+            break;
+        case kCardPass:
+        case kCardPassTagUnknown:
+        case kCardTagFail:
+        case kCardTagNone:
+            DescribeRAM(txt[0], "Data RAM ", c->dStride, c->dSpan, c->dMask);
+            PCatC(txt[0], ": all patterns OK");
+            dot[0] = greenColor;
+            if (c->card == kCardTagNone) {
+                PSetC(txt[1], "Tag RAM: no bits respond");
+                dot[1] = redColor;
+            } else if (c->card == kCardTagFail) {
+                PSetC(txt[1], "Tag RAM: BAD at +");
+                PCatHex(txt[1], c->failOff, 5);
+                PCatC(txt[1], " read ");
+                PCatHex(txt[1], c->failGot, 8);
+                dot[1] = redColor;
+            } else if (c->card == kCardPass) {
+                DescribeRAM(txt[1], "Tag RAM ", c->tStride, c->tSpan, c->tMask);
+                PCatC(txt[1], ": all patterns OK");
+                dot[1] = greenColor;
+            } else {
+                /* width not known yet: show what was found, yellow */
+                DescribeRAM(txt[1], "Tag RAM ", c->tStride, c->tSpan, c->tMask);
+                PCatC(txt[1], ": OK, width unconfirmed");
+                dot[1] = yellowColor;
+            }
+            break;
+        default:
+            PSetC(txt[0], "Data RAM (the cached data): not tested");
+            PSetC(txt[1], "Tag RAM (cache addresses): not tested");
+            break;
+    }
+}
+
+static long QuickColor(CacheState *c)
+{
+    switch (c->state) {
+        case kWorking:      return greenColor;
+        case kNotDetected:
+        case kDataError:
+        case kLockedOff:
+        case kCardMissing:  return redColor;
+        case kInconclusive:
+        case kCardNoSpeed:  return yellowColor;
+        case kAccelerator:
+            return (c->is030 && c->ratio100 >= kWorkingRatio) ? greenColor : blueColor;
+    }
+    return whiteColor;
+}
+
+static long FullColor(short f)
+{
+    switch (f) {
+        case kFullPass:    return greenColor;
+        case kFullVM:
+        case kFullNotSafe:
+        case kFullPassTagUnconfirmed: return yellowColor;
+        case kFullLeftOff: return redColor;
+        case kFullNoCard:
+        case kFullNoRAM:
+        case kFullFailed:  return redColor;
+    }
+    return whiteColor;
+}
+
+/* A row with no text gets no dot. */
+static void DotOrBlank(DialogPtr d, short numItems, short item, long fill, unsigned char len)
+{
+    if (len) {
+        PaintLight(d, numItems, item, fill);
+    } else {
+        short type; Handle ih; Rect r;
+        GetDialogItem(d, numItems + item, &type, &ih, &r);
+        EraseRect(&r);
+    }
+}
+
+/* Quick Check verdict, shared by both views. */
+static void QuickVerdictText(CacheState *c, Str255 s)
+{
+    switch (c->state) {
+        case kNotTested:    PSetC(s, "Checking\xC9"); break;
+        case kWorking:      PSetC(s, "Cache card is working"); break;
+        case kNotDetected:  PSetC(s, "No speed-up: no card, or switched off"); break;
+        case kInconclusive: PSetC(s, "Small speed-up: click Run Test"); break;
+        case kDataError:    PSetC(s, "Cache returns BAD DATA"); break;
+        case kNotIIci:      PSetC(s, "This Mac is not a IIci"); break;
+        case kNoMemory:     PSetC(s, "Not enough memory to test"); break;
+        case kLockedOff:    PSetC(s, "Cache kept OFF until restart"); break;
+        case kCardMissing:  PSetC(s, "No card found: no response, no speed-up"); break;
+        case kCardNoSpeed:  PSetC(s, "Probe answered, but no speed-up"); break;
+        case kAccelerator:
+            PSetC(s, (c->is030 && c->ratio100 >= kWorkingRatio)
+                     ? "Accelerator: its cache is working"
+                     : "Accelerator in the cache slot");
+            break;
+        default:            PSetC(s, ""); break;
+    }
+}
+
+/* ---- simple view ---- */
+
+/* "This Mac: Macintosh SE/30 (Gestalt ID 9)", shortened if it won't fit
+   (needs the panel's port set, for StringWidth). */
+static void MacLine(CacheState *c, Str255 s, short width)
+{
+    short form;
+    for (form = 0; form < 3; form++) {
+        s[0] = 0;
+        if (form == 0) PSetC(s, "This Mac: ");
+        if (c->machName[0]) {
+            BlockMove(c->machName + 1, s + s[0] + 1, c->machName[0]);
+            s[0] += c->machName[0];
+        } else {
+            PCatC(s, "Unknown model");
+        }
+        PCatC(s, form < 2 ? " (Gestalt ID " : " (ID ");
+        PCatNum(s, c->machType);
+        PCatC(s, ")");
+        if (!width || StringWidth(s) <= width) break;
+    }
+}
+
+static Boolean SpeedMeasured(CacheState *c)
+{
+    return c->state != kNotTested && c->machType == gestaltMacIIciType &&
+           c->is030 && c->state != kNoMemory && c->ratio100 > 0;
+}
+
+static long SpeedColor(CacheState *c)
+{
+    if (c->ratio100 >= kWorkingRatio) return greenColor;
+    if (c->ratio100 >= kAbsentRatio)  return yellowColor;
+    return redColor;
+}
+
+/* "Speed: 1.45x faster with the cache" */
+static void SpeedText(CacheState *c, Str255 s)
+{
+    s[0] = 0;
+    if (c->machType != gestaltMacIIciType) return;
+    PSetC(s, "Speed: ");
+    if (!SpeedMeasured(c)) { PCatC(s, "not measured"); return; }
+    PCatFixed2(s, c->ratio100);
+    if (c->ratio100 >= kWorkingRatio)      PCatC(s, "x faster with the cache");
+    else if (c->ratio100 >= kAbsentRatio)  PCatC(s, "x - only a little faster");
+    else                                   PCatC(s, "x - no faster with the cache");
+}
+
+static void SimpleRows(CacheState *c, Str255 txt[kSRows], long dot[kSRows])
+{
+    Boolean ci = c->machType == gestaltMacIIciType;
+    Boolean accel = c->accel || !c->is030;
+    short i;
+
+    for (i = 0; i < kSRows; i++) { txt[i][0] = 0; dot[i] = whiteColor; }
+    if (c->state == kNotTested) {
+        PSetC(txt[0], "Checking this Mac, CPU, cache card and speed");
+        return;
+    }
+    MacLine(c, txt[0], 274);
+    dot[0] = ci ? greenColor : whiteColor;
+    if (!ci) return;
+
+    /* 1: CPU */
+    if (!c->is030) {
+        PSetC(txt[1], "CPU: faster than a 68030 - an accelerator");
+        dot[1] = blueColor;
+    } else {
+        PSetC(txt[1], "CPU: 68030, ");
+        PCatNum(txt[1], (c->mhz10 + 5) / 10);
+        PCatC(txt[1], c->accel ? " MHz - an accelerator" : " MHz - stock IIci");
+        dot[1] = c->accel ? blueColor : greenColor;
+    }
+
+    if (c->state == kLockedOff) {
+        PSetC(txt[2], "Cache card: not checked");
+        PSetC(txt[3], "Cache switch: OFF until restart");
+        dot[3] = redColor;
+        PSetC(txt[4], "Speed: not measured");
+        return;
+    }
+
+    /* 2: is a cache card there? */
+    if (accel) {
+        PSetC(txt[2], c->slot == kSlotResponds
+                      ? "Cache card: accelerator (answers DayStar probe)"
+                      : "Cache card: an accelerator is in the slot");
+        dot[2] = blueColor;
+    } else if (c->state == kNoMemory) {
+        PSetC(txt[2], "Cache card: not checked");
+    } else if (c->ratio100 >= kWorkingRatio) {
+        PSetC(txt[2], "Cache card: detected (it speeds up memory)");
+        dot[2] = greenColor;
+    } else if (c->slot == kSlotEmpty && c->ratio100 < kAbsentRatio) {
+        PSetC(txt[2], "Cache card: NOT FOUND (no response or speed-up)");
+        dot[2] = redColor;
+    } else if (c->slot == kSlotResponds) {
+        PSetC(txt[2], "Cache card: something answers, no speed-up");
+        dot[2] = yellowColor;
+    } else if (c->ratio100 >= kAbsentRatio) {
+        PSetC(txt[2], "Cache card: unclear - click Run Test");
+        dot[2] = yellowColor;
+    } else {
+        PSetC(txt[2], "Cache card: NOT FOUND");
+        dot[2] = redColor;
+    }
+
+    /* 3: is the cache switched on? */
+    if (!c->is030) {
+        PSetC(txt[3], "Cache switch: not checked");
+    } else if (!c->hwSupport) {
+        PSetC(txt[3], "Cache switch: System can't switch it");
+        dot[3] = redColor;
+    } else if (c->rbvBit == -1) {
+        PSetC(txt[3], c->userMode ? "Cache switch: not read (VM is on)"
+                                  : "Cache switch: can't be read");
+        dot[3] = yellowColor;
+    } else if (c->extWasOn) {
+        PSetC(txt[3], "Cache switch: ON");
+        dot[3] = greenColor;
+    } else {
+        PSetC(txt[3], "Cache switch: OFF");
+        dot[3] = redColor;
+    }
+
+    /* 4: speed */
+    SpeedText(c, txt[4]);
+    if (SpeedMeasured(c)) {
+        dot[4] = SpeedColor(c);
+        /* An accelerator's own cache needn't follow the Mac's cache switch
+           (the P31 didn't, with Power Central off): no speed-up is no fault. */
+        if (accel && c->ratio100 < kAbsentRatio) {
+            PSetC(txt[4], "Speed: ");
+            PCatFixed2(txt[4], c->ratio100);
+            PCatC(txt[4], "x - its cache didn't switch");
+            dot[4] = whiteColor;
+        }
+    }
+}
+
+/* Simple view = the window down to kSimpleBottom; Advanced grows it
+   downward to show the Quick Check rows and the Full Test. */
+static void SetView(DialogPtr d, short numItems, CacheStateH h, short adv)
+{
+    short type; Handle ih; Rect r;
+    GrafPtr savePort;
+
+    (*h)->advanced = adv;
+    GetDialogItem(d, numItems + kItemView, &type, &ih, &r);
+    if (ih) SetControlTitle((ControlHandle)ih,
+                            (ConstStringPtr)(adv ? "\pSimple" : "\pAdvanced"));
+
+    GetPort(&savePort);
+    SetPort(d);
+    r = d->portRect;
+    SizeWindow(d, r.right - r.left,
+               (adv ? kAdvBottom : kSimpleBottom) - r.top, true);
+    SetPort(savePort);
+}
+
+static void DrawLights(DialogPtr d, short numItems, CacheStateH h)
+{
+    GrafPtr savePort;
+    short i;
+    Str255 st[kSRows], qt[kQRows], ft[kFRows];
+    long sd[kSRows], qd[kQRows], fd[kFRows];
+    CacheState c = **h;
+
+    GetPort(&savePort);
+    SetPort(d);
+    PenNormal();
+
+    {   /* the same cache-card icon as in the Finder and at startup */
+        short type; Handle ih; Rect r;
+        GetDialogItem(d, numItems + kItemIcon, &type, &ih, &r);
+        PlotIconID(&r, atNone, ttNone, -4064);
+
+        /* "?" in a circle: opens the About box */
+        GetDialogItem(d, numItems + kItemHelp, &type, &ih, &r);
+        EraseOval(&r);
+        FrameOval(&r);
+        {   /* draw in the panel's own font, and leave the port's font alone */
+            short f = d->txFont, z = d->txSize; Style st = d->txFace;
+            TextFace(bold);
+            MoveTo(r.left + (r.right - r.left - CharWidth('?')) / 2, r.bottom - 4);
+            DrawChar('?');
+            TextFont(f); TextSize(z); TextFace(st);
+        }
+    }
+    SimpleRows(&c, st, sd);
+    PaintLight(d, numItems, kItemLight, QuickColor(&c));
+    for (i = 0; i < kSRows; i++) DotOrBlank(d, numItems, kItemSDot + i, sd[i], st[i][0]);
+
+    if (c.advanced) {
+        QuickRows(&c, qt, qd);
+        FullRows(&c, ft, fd);
+        for (i = 0; i < kQRows; i++) DotOrBlank(d, numItems, kItemQDot + i, qd[i], qt[i][0]);
+        PaintLight(d, numItems, kItemLight2, FullColor(FullVerdict(&c)));
+        for (i = 0; i < kFRows; i++) DotOrBlank(d, numItems, kItemFDot + i, fd[i], ft[i][0]);
+        MoveTo(100, kSimpleBottom + 3);  LineTo(425, kSimpleBottom + 3);
+        MoveTo(100, 280);                LineTo(425, 280);
+    }
+    SetPort(savePort);
+}
+
+static void ShowResults(DialogPtr d, short numItems, CacheStateH h)
+{
+    Str255 s, qt[kQRows], ft[kFRows];
+    long qd[kQRows], fd[kFRows];
+    CacheState c = **h;
+    Boolean tested = c.state != kNotTested;
+    short f = FullVerdict(&c), i;
+    GrafPtr savePort;
+
+    GetPort(&savePort);
+    SetPort(d);
+
+    /* ===== Quick Check: is the cache speeding things up? ===== */
+    QuickVerdictText(&c, s);
+    SetItemText(d, numItems, kItemStatus, s);
+    {
+        Str255 st[kSRows];
+        long sd[kSRows];
+        SimpleRows(&c, st, sd);
+        for (i = 0; i < kSRows; i++) SetItemText(d, numItems, kItemSRow + i, st[i]);
+    }
+
+    QuickRows(&c, qt, qd);
+    if (!tested) PSetC(qt[0], "Slot, cache switch, speed, data, CPU");
+    for (i = 0; i < kQRows; i++) SetItemText(d, numItems, kItemQRow + i, qt[i]);
+
+    /* ===== Full Test: are the card's memory chips healthy? ===== */
+    switch (f) {
+        case kFullRunning:     PSetC(s, "Testing the card's chips\xC9"); break;
+        case kFullUnavailable: PSetC(s, "Not for accelerators (Apple cards only)"); break;
+        case kFullEmptySlot:   PSetC(s, "No response at probe address - not run"); break;
+        case kFullVM:          PSetC(s, "Virtual Memory is ON - chip test skipped"); break;
+        case kFullNoCard:      PSetC(s, "No card RAM found at the test address"); break;
+        case kFullNoRAM:       PSetC(s, "No card RAM found at the test address"); break;
+        case kFullNoAccess:    PSetC(s, "Card works; it has no chip-test access"); break;
+        case kFullFailed:      PSetC(s, "Card memory chips FAILED"); break;
+        case kFullPass:        PSetC(s, "Card memory chips are healthy"); break;
+        case kFullPassTagUnconfirmed: PSetC(s, "Data chips OK; tag width unconfirmed"); break;
+        case kFullNotSafe:
+            PSetC(s, c.card == kCardNoVMInfo ? "Can't confirm VM is off - not run"
+                   : c.card == kCardNoLock   ? "Couldn't set up the safety lock - not run"
+                                             : "Cache didn't switch off - not run");
+            break;
+        case kFullLeftOff:     PSetC(s, "Cache LEFT OFF (flush failed) - restart"); break;
+        default:               PSetC(s, "Waiting\xC9"); break;
+    }
+    SetItemText(d, numItems, kItemStatus2, s);
+
+    FullRows(&c, ft, fd);
+    for (i = 0; i < kFRows; i++) SetItemText(d, numItems, kItemFRow + i, ft[i]);
+
+    DrawLights(d, numItems, h);
+    SetPort(savePort);
+}
+
+/* About box: name, version (from our 'vers' 1 resource, so it matches
+   Get Info) and the date this code was compiled. */
+#define kAboutAlert (-4063)
+static void ShowAbout(void)
+{
+    Str255 ver, built, none;
+    Handle vh = Get1Resource('vers', 1);
+
+    PSetC(ver, "?");
+    if (vh && *vh) {
+        unsigned char *p = (unsigned char *)*vh + 6;      /* short version string */
+        BlockMove(p, ver, p[0] + 1);
+    }
+    PSetC(built, __DATE__);                               /* e.g. "Nov 28 2026" */
+    none[0] = 0;
+    ParamText(ver, built, none, none);
+    InitCursor();
+    Alert(kAboutAlert, 0);
+}
+
+/* ------------------------------------------------------------------ */
+/* entry point                                                          */
+
+pascal long CacheCdevMain(short message, short item, short numItems,
+                          short cPanelID, EventRecord *theEvent,
+                          long cdevValue, DialogPtr cpDialog)
+{
+    CacheStateH h;
+
+    RETRO68_RELOCATE();
+    (void)cPanelID; (void)theEvent;
+
+    if (message == macDev)
+        return 1;
+
+    if (message == initDev) {
+        h = (CacheStateH)NewHandleClear(sizeof(CacheState));
+        if (!h) return cdevMemErr;
+        (*h)->state = kNotTested;
+        if (kStartAdvanced) (*h)->cardPending = 1;   /* test builds */
+        else (*h)->pending = 1;         /* simple view: Quick Check on opening */
+        (*h)->rbvBit = -1;
+        (*h)->extWasOn = -1;
+        (*h)->hwSupport = 1;
+        SetView(cpDialog, numItems, h, kStartAdvanced);   /* simple view first */
+        ShowResults(cpDialog, numItems, h);
+        return (long)h;
+    }
+
+    h = (CacheStateH)cdevValue;
+    if (!h || cdevValue == cdevGenErr) return cdevValue;
+
+    switch (message) {
+        case hitDev:
+            if (item - numItems == kItemHelp) {          /* "?": About box */
+                ShowAbout();
+            } else if (item - numItems == kItemView) {   /* Advanced / Simple */
+                short adv = !(*h)->advanced;
+                SetView(cpDialog, numItems, h, adv);
+                if (adv) {                       /* Advanced: run everything */
+                    (*h)->state = kNotTested;
+                    (*h)->card = kCardNotRun;
+                    (*h)->cardPending = 1;
+                }
+                ShowResults(cpDialog, numItems, h);
+            } else if (item - numItems == kItemTest) {   /* Run Test */
+                (*h)->state = kNotTested;
+                if ((*h)->advanced) {            /* both tests */
+                    (*h)->card = kCardNotRun;
+                    (*h)->cardPending = 1;
+                } else {                         /* Quick Check only */
+                    (*h)->pending = 1;
+                }
+                ShowResults(cpDialog, numItems, h);
+            }
+            break;
+
+        case nulDev:
+            if ((*h)->pending) {
+                (*h)->pending = 0;
+                RunTest(h);
+                ShowResults(cpDialog, numItems, h);
+#ifdef ABOUT_ON_OPEN            /* emulator test builds only */
+                ShowAbout();
+#endif
+#ifdef AUTO_CARD_TEST           /* emulator test builds only */
+                (*h)->cardPending = 1;
+#endif
+            } else if ((*h)->cardPending) {
+                RunTest(h);
+                /* The Apple card doesn't answer DayStar's $520F0000 probe
+                   (real IIci, 2026-11-28), so a measured speed-up also lets the
+                   chip test try; its first access is itself bus-error guarded. */
+                if (!(*h)->accel && (*h)->is030 &&
+                    ((*h)->slot != kSlotEmpty || (*h)->ratio100 >= kWorkingRatio) &&
+                    (*h)->machType == gestaltMacIIciType)
+                    RunCardTest(h);
+                (*h)->cardPending = 0;
+                ShowResults(cpDialog, numItems, h);
+#ifdef FAKE_FLUSH_FAIL          /* emulator test builds: then press Run Test once */
+                { static short again = 1; if (again) { again = 0; (*h)->state = kNotTested; (*h)->pending = 1; } }
+#endif
+            }
+            break;
+
+        case updateDev:
+        case activDev:
+            DrawLights(cpDialog, numItems, h);
+            break;
+
+        case closeDev:
+            DisposeHandle((Handle)h);
+            return 0;
+    }
+    return cdevValue;
+}
