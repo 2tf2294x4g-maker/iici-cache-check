@@ -69,7 +69,9 @@ enum {
     kItemFDot    = 33,      /* 33..34 */
     kItemFNote   = 35,
     kItemIcon    = 36,      /* the panel's own icon, top right */
-    kItemHelp    = 37       /* "?" circle under it: About box */
+    kItemHelp    = 37,      /* "?" circle under it: About box */
+    kItemQRow6   = 38,      /* 6th Quick Check row (added in 1.0.1) */
+    kItemQDot6   = 39
 };
 #define kSRows 5
 #define kSimpleBottom 168           /* window bottom, simple view (= 'nrct') */
@@ -77,7 +79,7 @@ enum {
 #ifndef kStartAdvanced              /* emulator test builds can open in Advanced */
 #define kStartAdvanced 0
 #endif
-#define kQRows 5
+#define kQRows 6
 #define kFRows 2
 
 /* ---- overall verdicts ---- */
@@ -149,6 +151,8 @@ typedef struct {
     short accel;            /* faster than a stock IIci */
     short is030;            /* Gestalt 'proc' says 68030 */
     short slot;             /* kSlot* : read-only probe of $520F0000 */
+    short dataSlot;         /* kSlot* : read-only probe of $52000000, Apple's
+                               data window (shown only; no verdict uses it yet) */
     short userMode;         /* VM on (or unknown): programs run in user mode,
                                so no privileged instructions at all */
 
@@ -162,6 +166,10 @@ typedef struct {
     /* speed + main RAM */
     long  ratio100, onUs, offUs;
     short mainOK;
+
+    /* cache size by timing (zigzagjoe's method, 68kMLA 2026-11-29) */
+    short sizeKB;           /* 0 = not measured, -1 = no step found, else KB */
+    short sweepMaxKB;       /* largest block timed */
 
     /* card RAM test */
     short card;
@@ -375,6 +383,15 @@ static long SlotProbeFn(void *p)
     return 0;
 }
 
+/* Apple's documented data SRAM window (IIci Developer Notes ch. 4). Only
+   whether the bus cycle completes matters; the value read is arbitrary. */
+static long DataProbeFn(void *p)
+{
+    (void)p;
+    (void)*kCardData;
+    return 0;
+}
+
 /* Time kClockIters passes of a register-only loop (runs from the 68030
    instruction cache, no data accesses). Returns elapsed microseconds. */
 static unsigned long ClockLoop(void)
@@ -573,6 +590,58 @@ static unsigned long BestOf(volatile long *buf)
         if (t < best) best = t;
     }
     return best;
+}
+
+/* Cache size by timing: read blocks of 1K, 2K, 4K ... with the external
+   cache on. A block that fits stays in the cache and reads fast; the first
+   block twice the cache's size thrashes a direct-mapped cache, so every read
+   misses and the time per read jumps. A contiguous block no bigger than a
+   direct-mapped cache never collides with itself, so no alignment is needed.
+   The 68030's own data cache is 256 bytes, below the smallest block. */
+#define kSweepReads   (128L * 1024)
+#define kSweepMaxKB   256
+#define kSweepMinKB   64          /* smallest buffer worth sweeping */
+#define kStepPct      130         /* >= 30% slower per read = past the cache */
+
+static void SizeSweep(CacheStateH h)
+{
+    Ptr p = 0;
+    Handle th = 0;
+    OSErr err;
+    long maxKB, kb;
+    unsigned long base = 0, t, best;
+    short r, found = 0;
+
+    (*h)->sizeKB = 0;
+    (*h)->sweepMaxKB = 0;
+    for (maxKB = kSweepMaxKB; maxKB >= kSweepMinKB; maxKB >>= 1) {
+        p = NewPtr(maxKB * 1024L);
+        if (p) break;
+        th = TempNewHandle(maxKB * 1024L, &err);    /* System 7 temporary memory */
+        if (th && err == noErr) { HLock(th); p = *th; break; }
+        th = 0;
+    }
+    if (!p) return;
+
+    for (kb = 1; kb <= maxKB; kb <<= 1) {
+        long bytes = kb * 1024L;
+        TimeReads((volatile long *)p, bytes, bytes / kStride);     /* load the block */
+        best = 0xFFFFFFFFUL;
+        for (r = 0; r < 2; r++) {
+            t = TimeReads((volatile long *)p, bytes, kSweepReads);
+            if (t < best) best = t;
+        }
+        if (kb == 1) {
+            base = best;
+        } else if (best * 100UL > base * (unsigned long)kStepPct) {
+            (*h)->sizeKB = (short)(kb / 2);          /* the last block that fit */
+            found = 1;
+            break;
+        }
+    }
+    (*h)->sweepMaxKB = (short)maxKB;
+    if (!found) (*h)->sizeKB = -1;
+    if (th) DisposeHandle(th); else DisposePtr(p);
 }
 
 static Boolean MainRAMTest(volatile long *buf, long bytes)
@@ -955,6 +1024,7 @@ static void RunTest(CacheStateH h)
     (*h)->ratio100 = 0;
     (*h)->onUs = (*h)->offUs = 0;
     (*h)->mainOK = 1;
+    (*h)->sizeKB = 0;
     (*h)->state = kNotTested;
 
     if (mach != gestaltMacIIciType) { Verdict(h); return; }
@@ -969,6 +1039,7 @@ static void RunTest(CacheStateH h)
     (*h)->mhz10 = MeasureMHz10();
     (*h)->accel = !(*h)->is030 || (*h)->mhz10 >= kAccelMHz10;
     (*h)->slot = kSlotUnknown;
+    (*h)->dataSlot = kSlotUnknown;
     if (!(*h)->is030) { Verdict(h); return; }
 
     /* With Virtual Memory on, System 7 runs programs in USER mode: moving to
@@ -1009,9 +1080,14 @@ static void RunTest(CacheStateH h)
     /* time with the cache on, then off, then restore */
     if ((*h)->extWasOn != 1) { ExtCache(kFlushExtCache); ExtCache(kEnableExtCache); }   /* off or unknown */
     on = BestOf((volatile long *)buf);
+    SizeSweep(h);                    /* cache still on */
     (*h)->mainOK = MainRAMTest((volatile long *)buf, kSmallBytes);
     ExtCache(kDisableExtCache);
     off = BestOf((volatile long *)buf);
+    /* Read-only probe of Apple's data window, with the external cache off
+       as in the Full Test, whose first access is this same read. */
+    if (!(*h)->userMode)
+        (*h)->dataSlot = Run52(DataProbeFn, 0) < 0 ? kSlotEmpty : kSlotResponds;
     if ((*h)->extWasOn != 0) { ExtCache(kFlushExtCache); ExtCache(kEnableExtCache); }
 
     (*h)->onUs = (long)on;
@@ -1051,121 +1127,121 @@ typedef struct {
     long  qDot[kQRows], fDot[kFRows];
 } Colors;
 
+/* Rows are "Label\tValue": the label is drawn at the left, the value
+   right-aligned (DrawRow). A row with no tab is one plain line. */
 static void QuickRows(CacheState *c, Str255 txt[kQRows], long dot[kQRows])
 {
     Boolean tested = c->state != kNotTested;
     Boolean ci = c->machType == gestaltMacIIciType;
+    Boolean helps = c->ratio100 >= kWorkingRatio;
     short i;
 
     for (i = 0; i < kQRows; i++) { txt[i][0] = 0; dot[i] = whiteColor; }
-    if (tested && !ci) MacLine(c, txt[0], 305);
-    if (!tested || !ci) return;
-
-    /* 0: is anything physically in the slot? */
-    if (c->slot == kSlotResponds) {
-        PSetC(txt[0], "Probe read at $520F0000: answered");
-        dot[0] = greenColor;
-    } else if (c->slot == kSlotEmpty) {
-        /* no response: empty slot, dead card, or a card that doesn't decode
-           this address - only red when there is no speed-up either */
-        PSetC(txt[0], "Probe read at $520F0000: no response");
-        dot[0] = c->ratio100 >= kWorkingRatio ? whiteColor : redColor;
-    } else {
-        PSetC(txt[0], c->userMode ? "Probe read: skipped - VM is on"
-                                  : "Probe read: not checked");
-    }
+    if (!tested) { PSetC(txt[0], "Probes, switch, speed, capacity, data"); return; }
+    if (!ci) { MacLine(c, txt[0], 180); return; }
 
     if (c->state == kLockedOff) {
         PSetC(txt[0], "A chip test's flush failed, so the cache");
-        PSetC(txt[1], "stays OFF until restart: nothing switched");
+        PSetC(txt[1], "stays OFF until restart. Nothing was");
+        PSetC(txt[2], "switched. Restart, then Run Test.");
         dot[1] = redColor;
-        PSetC(txt[4], "CPU: 68030 - restart, then Run Test");
         return;
     }
 
-    /* 1: is the Mac's cache switch on? */
+    /* 0: Apple's documented data SRAM window, read only */
+    PSetC(txt[0], "Apple test interface\t");
+    if (c->dataSlot == kSlotResponds) {
+        PCatC(txt[0], "Responding");
+        dot[0] = greenColor;
+    } else if (c->dataSlot == kSlotEmpty) {
+        /* third-party cards needn't decode it: only red with no speed-up */
+        PCatC(txt[0], "No response");
+        dot[0] = helps ? whiteColor : redColor;
+    } else {
+        PCatC(txt[0], c->userMode ? "Skipped (VM on)" : "Not checked");
+    }
+
+    /* 1: DayStar's address; the Apple card doesn't answer it */
+    PSetC(txt[1], "DayStar probe\t");
+    if (c->slot == kSlotResponds) {
+        PCatC(txt[1], "Responding");
+        dot[1] = greenColor;
+    } else if (c->slot == kSlotEmpty) {
+        PCatC(txt[1], "No response");
+        dot[1] = (helps || c->dataSlot == kSlotResponds) ? whiteColor : redColor;
+    } else {
+        PCatC(txt[1], c->userMode ? "Skipped (VM on)" : "Not checked");
+    }
+
+    /* 2: is the Mac's cache switch on? */
+    PSetC(txt[2], "Cache enabled\t");
     if (!c->is030) {
-        PSetC(txt[1], "Cache switched on: not checked");
+        PCatC(txt[2], "Not checked");
     } else if (!c->hwSupport) {
-        PSetC(txt[1], "Cache switch: System has no control calls");
-        dot[1] = redColor;
-    } else if (c->rbvBit == -2) {
-        PSetC(txt[1], c->extWasOn ? "Cache switched on: yes" : "Cache switched on: NO");
-        PCatC(txt[1], "  (RBV bit 0, assumed)");
-        dot[1] = c->extWasOn ? greenColor : redColor;
-    } else if (c->rbvBit >= 0) {
-        PSetC(txt[1], c->extWasOn ? "Cache switched on: yes" : "Cache switched on: NO");
-        PCatC(txt[1], "  (RBV bit ");
-        PCatNum(txt[1], c->rbvBit);
-        PCatC(txt[1], ")");
-        dot[1] = c->extWasOn ? greenColor : redColor;
+        PCatC(txt[2], "No System support");
+        dot[2] = redColor;
+    } else if (c->rbvBit >= 0 || c->rbvBit == -2) {
+        PCatC(txt[2], c->extWasOn ? "Yes" : "NO");
+        PCatC(txt[2], " (RBV bit ");
+        PCatNum(txt[2], c->rbvBit >= 0 ? c->rbvBit : 0);
+        PCatC(txt[2], ")");
+        dot[2] = c->extWasOn ? greenColor : redColor;
     } else {
-        PSetC(txt[1], c->userMode ? "Cache switch: not read - VM is on"
-                                  : "Cache switched on: can't tell (no RBV bit)");
-        dot[1] = yellowColor;
+        PCatC(txt[2], c->userMode ? "Not read (VM on)" : "Can't tell");
+        dot[2] = yellowColor;
     }
 
-    /* 2: does the cache make memory faster? */
+    /* 3: does the cache make memory faster? */
+    PSetC(txt[3], "Speed-up from cache\t");
     if (!c->is030 || c->state == kNoMemory) {
-        PSetC(txt[2], "Speed-up from cache: not checked");
+        PCatC(txt[3], "Not checked");
     } else {
-        PSetC(txt[2], "Speed-up from cache: ");
-        PCatFixed2(txt[2], c->ratio100);
-        PCatC(txt[2], "x");
-        if (c->ratio100 >= kWorkingRatio) {
-            PCatC(txt[2], " (good)");
-            dot[2] = greenColor;
-        } else if (c->ratio100 >= kAbsentRatio) {
-            PCatC(txt[2], " (small; good is 1.20x)");
-            dot[2] = yellowColor;
-        } else if (c->accel) {
-            PCatC(txt[2], " (accelerator's cache didn't switch)");
-        } else {
-            PCatC(txt[2], " (none; good is 1.20x)");
-            dot[2] = redColor;
-        }
+        PCatFixed2(txt[3], c->ratio100);
+        PCatC(txt[3], "x");
+        if (helps)                             dot[3] = greenColor;
+        else if (c->ratio100 >= kAbsentRatio) { PCatC(txt[3], " (small)"); dot[3] = yellowColor; }
+        else if (c->accel)                     PCatC(txt[3], " (didn't switch)");
+        else                                 { PCatC(txt[3], " (none)"); dot[3] = redColor; }
     }
 
-    /* 3: does data come back correctly through the cache? */
+    /* 4: cache size, from where the read time steps up */
+    PSetC(txt[4], "Cache capacity\t");
+    if (c->sizeKB > 0) {
+        PCatNum(txt[4], c->sizeKB);
+        PCatC(txt[4], " KB");
+        dot[4] = greenColor;
+    } else if (c->sizeKB < 0 && helps) {
+        PCatC(txt[4], "Over ");
+        PCatNum(txt[4], c->sweepMaxKB);
+        PCatC(txt[4], " KB?");
+        dot[4] = yellowColor;
+    } else if (c->sizeKB < 0) {
+        PCatC(txt[4], "No cache seen");
+    } else {
+        PCatC(txt[4], "Not measured");
+    }
+
+    /* 5: does data come back correctly through the cache? */
+    PSetC(txt[5], "Functional verification\t");
     if (!c->is030 || c->state == kNoMemory) {
-        PSetC(txt[3], "Data read through cache: not checked");
+        PCatC(txt[5], "Not checked");
     } else if (c->mainOK) {
-        PSetC(txt[3], "Data read through cache: correct");
-        dot[3] = greenColor;
+        PCatC(txt[5], "Passed");
+        dot[5] = greenColor;
     } else {
-        PSetC(txt[3], "Data read through cache: WRONG");
-        dot[3] = redColor;
-    }
-
-    /* 4: stock CPU or accelerator? */
-    if (!c->is030) {
-        PSetC(txt[4], "CPU: not a 68030 - an accelerator");
-        dot[4] = blueColor;
-    } else {
-        PSetC(txt[4], "CPU ");
-        PCatNum(txt[4], (c->mhz10 + 5) / 10);
-        PCatC(txt[4], " MHz: ");
-        if (c->accel) {
-            PCatC(txt[4], "accelerator (e.g. DayStar)");
-            dot[4] = blueColor;
-        } else {
-            PCatC(txt[4], "stock IIci, ");
-            PCatC(txt[4], (*(volatile Byte *)0x0CB2) ? "32-bit" : "24-bit");
-            dot[4] = greenColor;
-        }
+        PCatC(txt[5], "WRONG DATA");
+        dot[5] = redColor;
     }
 }
 
-static void DescribeRAM(Str255 s, const char *label, long stride, long span,
-                        unsigned long mask)
+/* "8192 x 32" (entries x bits) */
+static void DescribeRAM(Str255 s, long stride, long span, unsigned long mask)
 {
     long entries = stride ? span / stride : 0;
-    PSetC(s, label);
     if (span >= kMaxSpan) PCatC(s, "\xB3");             /* >= */
     PCatNum(s, entries);
-    PCatC(s, "x");
+    PCatC(s, " x ");
     PCatNum(s, BitCount(mask));
-    PCatC(s, " bit");
 }
 
 static void FullRows(CacheState *c, Str255 txt[kFRows], long dot[kFRows])
@@ -1174,8 +1250,8 @@ static void FullRows(CacheState *c, Str255 txt[kFRows], long dot[kFRows])
     for (i = 0; i < kFRows; i++) { txt[i][0] = 0; dot[i] = whiteColor; }
 
     if (FullVerdict(c) == kFullNoAccess) {
-        PSetC(txt[0], "Data RAM: not reachable for testing");
-        PSetC(txt[1], "Tag RAM: not reachable for testing");
+        PSetC(txt[0], "Data SRAM\tNo test access");
+        PSetC(txt[1], "Tag SRAM\tNo test access");
         return;
     }
     switch (c->card) {
@@ -1208,69 +1284,64 @@ static void FullRows(CacheState *c, Str255 txt[kFRows], long dot[kFRows])
             dot[0] = yellowColor;
             break;
         case kCardDataBits:
-            PSetC(txt[0], "Data RAM: only bits ");
+            PSetC(txt[0], "Data SRAM\tFAILED: bits ");
             PCatHex(txt[0], c->dMask, 8);
-            PCatC(txt[0], " store");
             dot[0] = redColor;
-            PSetC(txt[1], "Tag RAM: not tested (data RAM failed)");
-            break;
-        case kCardTagGap:
-            DescribeRAM(txt[0], "Data RAM ", c->dStride, c->dSpan, c->dMask);
-            PCatC(txt[0], ": all patterns OK");
-            dot[0] = greenColor;
-            PSetC(txt[1], "Tag RAM: address bit missing ");
-            PCatHex(txt[1], c->tMask, 8);
-            PCatC(txt[1], " - stuck?");
-            dot[1] = redColor;
+            PSetC(txt[1], "Tag SRAM\tNot tested");
             break;
         case kCardBusError:
-            PSetC(txt[0], "Data RAM: no response");
+            PSetC(txt[0], "Data SRAM\tNo response");
             dot[0] = redColor;
-            PSetC(txt[1], "Tag RAM: not tested (no response)");
+            PSetC(txt[1], "Tag SRAM\tNot tested");
             break;
         case kCardFloat:
-            PSetC(txt[0], "Data RAM: stores nothing");
+            PSetC(txt[0], "Data SRAM\tStores nothing");
             dot[0] = redColor;
-            PSetC(txt[1], "Tag RAM: not tested (data RAM failed)");
+            PSetC(txt[1], "Tag SRAM\tNot tested");
             break;
         case kCardDataFail:
-            PSetC(txt[0], "Data RAM: BAD at +");
+            PSetC(txt[0], "Data SRAM\tFAILED +");
             PCatHex(txt[0], c->failOff, 5);
-            PCatC(txt[0], " read ");
+            PCatC(txt[0], " = ");
             PCatHex(txt[0], c->failGot, 8);
             dot[0] = redColor;
-            PSetC(txt[1], "Tag RAM: not tested (data RAM failed)");
+            PSetC(txt[1], "Tag SRAM\tNot tested");
             break;
         case kCardPass:
         case kCardPassTagUnknown:
         case kCardTagFail:
         case kCardTagNone:
-            DescribeRAM(txt[0], "Data RAM ", c->dStride, c->dSpan, c->dMask);
-            PCatC(txt[0], ": all patterns OK");
+        case kCardTagGap:
+            PSetC(txt[0], "Data SRAM\tPassed, ");
+            DescribeRAM(txt[0], c->dStride, c->dSpan, c->dMask);
             dot[0] = greenColor;
             if (c->card == kCardTagNone) {
-                PSetC(txt[1], "Tag RAM: no bits respond");
+                PSetC(txt[1], "Tag SRAM\tFAILED: no bits");
+                dot[1] = redColor;
+            } else if (c->card == kCardTagGap) {
+                PSetC(txt[1], "Tag SRAM\tFAILED: bits ");
+                PCatHex(txt[1], c->tMask, 8);
                 dot[1] = redColor;
             } else if (c->card == kCardTagFail) {
-                PSetC(txt[1], "Tag RAM: BAD at +");
+                PSetC(txt[1], "Tag SRAM\tFAILED +");
                 PCatHex(txt[1], c->failOff, 5);
-                PCatC(txt[1], " read ");
+                PCatC(txt[1], " = ");
                 PCatHex(txt[1], c->failGot, 8);
                 dot[1] = redColor;
             } else if (c->card == kCardPass) {
-                DescribeRAM(txt[1], "Tag RAM ", c->tStride, c->tSpan, c->tMask);
-                PCatC(txt[1], ": all patterns OK");
+                PSetC(txt[1], "Tag SRAM\tPassed, ");
+                DescribeRAM(txt[1], c->tStride, c->tSpan, c->tMask);
                 dot[1] = greenColor;
             } else {
-                /* width not known yet: show what was found, yellow */
-                DescribeRAM(txt[1], "Tag RAM ", c->tStride, c->tSpan, c->tMask);
-                PCatC(txt[1], ": OK, width unconfirmed");
+                /* layout not a known card's: show what was found, yellow */
+                PSetC(txt[1], "Tag SRAM\tPassed?, ");
+                DescribeRAM(txt[1], c->tStride, c->tSpan, c->tMask);
                 dot[1] = yellowColor;
             }
             break;
         default:
-            PSetC(txt[0], "Data RAM (the cached data): not tested");
-            PSetC(txt[1], "Tag RAM (cache addresses): not tested");
+            PSetC(txt[0], "Data SRAM (cached data)\tNot tested");
+            PSetC(txt[1], "Tag SRAM (cache addresses)\tNot tested");
             break;
     }
 }
@@ -1305,6 +1376,44 @@ static long FullColor(short f)
     }
     return whiteColor;
 }
+
+/* One result row: "Label\tValue" draws the label at the left and the value
+   right-aligned; text with no tab is one plain line. Long text is cut
+   with an ellipsis rather than run past the panel's edge. */
+static void DrawRow(DialogPtr d, short numItems, short item, Str255 s)
+{
+    short type, k, w, y;
+    Handle ih;
+    Rect r;
+    Str255 lab, val;
+
+    GetDialogItem(d, numItems + item, &type, &ih, &r);
+    EraseRect(&r);
+    if (!s[0]) return;
+    y = r.top + 12;
+    for (k = 1; k <= s[0] && s[k] != '\t'; k++) ;
+    if (k > s[0]) {
+        BlockMove(s, lab, s[0] + 1);
+        TruncString(r.right - r.left, lab, 0 /* truncEnd */);
+        MoveTo(r.left, y);
+        DrawString(lab);
+        return;
+    }
+    lab[0] = k - 1;
+    BlockMove(s + 1, lab + 1, lab[0]);
+    val[0] = s[0] - k;
+    BlockMove(s + k + 1, val + 1, val[0]);
+    TruncString((r.right - r.left) * 2 / 3, val, 0 /* truncEnd */);
+    w = StringWidth(val);
+    MoveTo(r.right - w, y);
+    DrawString(val);
+    TruncString(r.right - w - 10 - r.left, lab, 0 /* truncEnd */);
+    MoveTo(r.left, y);
+    DrawString(lab);
+}
+
+static short QRowItem(short i) { return i < 5 ? kItemQRow + i : kItemQRow6; }
+static short QDotItem(short i) { return i < 5 ? kItemQDot + i : kItemQDot6; }
 
 /* A row with no text gets no dot. */
 static void DotOrBlank(DialogPtr d, short numItems, short item, long fill, unsigned char len)
@@ -1343,25 +1452,27 @@ static void QuickVerdictText(CacheState *c, Str255 s)
 
 /* ---- simple view ---- */
 
-/* "This Mac: Macintosh SE/30 (Gestalt ID 9)", shortened if it won't fit
+/* "This Mac\tMacintosh SE/30 (ID 9)", the value shortened to fit width
    (needs the panel's port set, for StringWidth). */
 static void MacLine(CacheState *c, Str255 s, short width)
 {
+    Str255 v;
     short form;
-    for (form = 0; form < 3; form++) {
-        s[0] = 0;
-        if (form == 0) PSetC(s, "This Mac: ");
+    for (form = 0; form < 2; form++) {
+        v[0] = 0;
         if (c->machName[0]) {
-            BlockMove(c->machName + 1, s + s[0] + 1, c->machName[0]);
-            s[0] += c->machName[0];
+            BlockMove(c->machName + 1, v + 1, c->machName[0]);
+            v[0] = c->machName[0];
         } else {
-            PCatC(s, "Unknown model");
+            PCatC(v, "Unknown model");
         }
-        PCatC(s, form < 2 ? " (Gestalt ID " : " (ID ");
-        PCatNum(s, c->machType);
-        PCatC(s, ")");
-        if (!width || StringWidth(s) <= width) break;
+        PCatC(v, form == 0 ? " (ID " : "");
+        if (form == 0) { PCatNum(v, c->machType); PCatC(v, ")"); }
+        if (!width || StringWidth(v) <= width) break;
     }
+    PSetC(s, "This Mac\t");
+    BlockMove(v + 1, s + s[0] + 1, v[0]);
+    s[0] += v[0];
 }
 
 static Boolean SpeedMeasured(CacheState *c)
@@ -1377,17 +1488,17 @@ static long SpeedColor(CacheState *c)
     return redColor;
 }
 
-/* "Speed: 1.45x faster with the cache" */
+/* "Performance improvement\t1.45x" */
 static void SpeedText(CacheState *c, Str255 s)
 {
     s[0] = 0;
     if (c->machType != gestaltMacIIciType) return;
-    PSetC(s, "Speed: ");
-    if (!SpeedMeasured(c)) { PCatC(s, "not measured"); return; }
+    PSetC(s, "Performance improvement\t");
+    if (!SpeedMeasured(c)) { PCatC(s, "Not measured"); return; }
     PCatFixed2(s, c->ratio100);
-    if (c->ratio100 >= kWorkingRatio)      PCatC(s, "x faster with the cache");
-    else if (c->ratio100 >= kAbsentRatio)  PCatC(s, "x - only a little faster");
-    else                                   PCatC(s, "x - no faster with the cache");
+    PCatC(s, "x");
+    if (c->ratio100 < kWorkingRatio && c->ratio100 >= kAbsentRatio) PCatC(s, " (small)");
+    else if (c->ratio100 < kAbsentRatio) PCatC(s, " (none)");
 }
 
 static void SimpleRows(CacheState *c, Str255 txt[kSRows], long dot[kSRows])
@@ -1401,69 +1512,70 @@ static void SimpleRows(CacheState *c, Str255 txt[kSRows], long dot[kSRows])
         PSetC(txt[0], "Checking this Mac, CPU, cache card and speed");
         return;
     }
-    MacLine(c, txt[0], 274);
+    MacLine(c, txt[0], 170);
     dot[0] = ci ? greenColor : whiteColor;
     if (!ci) return;
 
     /* 1: CPU */
     if (!c->is030) {
-        PSetC(txt[1], "CPU: faster than a 68030 - an accelerator");
+        PSetC(txt[1], "Processor\tAccelerator (not 68030)");
         dot[1] = blueColor;
     } else {
-        PSetC(txt[1], "CPU: 68030, ");
+        PSetC(txt[1], "Processor\t68030 @ ");
         PCatNum(txt[1], (c->mhz10 + 5) / 10);
-        PCatC(txt[1], c->accel ? " MHz - an accelerator" : " MHz - stock IIci");
+        PCatC(txt[1], c->accel ? " MHz (accelerator)" : " MHz");
         dot[1] = c->accel ? blueColor : greenColor;
     }
 
     if (c->state == kLockedOff) {
-        PSetC(txt[2], "Cache card: not checked");
-        PSetC(txt[3], "Cache switch: OFF until restart");
+        PSetC(txt[2], "External cache\tNot checked");
+        PSetC(txt[3], "Cache enabled\tOFF until restart");
         dot[3] = redColor;
-        PSetC(txt[4], "Speed: not measured");
+        PSetC(txt[4], "Performance improvement\tNot measured");
         return;
     }
 
     /* 2: is a cache card there? */
+    PSetC(txt[2], "External cache\t");
     if (accel) {
-        PSetC(txt[2], c->slot == kSlotResponds
-                      ? "Cache card: accelerator (answers DayStar probe)"
-                      : "Cache card: an accelerator is in the slot");
+        PCatC(txt[2], "Accelerator");
         dot[2] = blueColor;
     } else if (c->state == kNoMemory) {
-        PSetC(txt[2], "Cache card: not checked");
+        PCatC(txt[2], "Not checked");
     } else if (c->ratio100 >= kWorkingRatio) {
-        PSetC(txt[2], "Cache card: detected (it speeds up memory)");
+        PCatC(txt[2], "Detected");
+        if (c->sizeKB > 0) {
+            PCatC(txt[2], ", ");
+            PCatNum(txt[2], c->sizeKB);
+            PCatC(txt[2], " KB");
+        }
         dot[2] = greenColor;
-    } else if (c->slot == kSlotEmpty && c->ratio100 < kAbsentRatio) {
-        PSetC(txt[2], "Cache card: NOT FOUND (no response or speed-up)");
-        dot[2] = redColor;
-    } else if (c->slot == kSlotResponds) {
-        PSetC(txt[2], "Cache card: something answers, no speed-up");
+    } else if (c->dataSlot == kSlotResponds || c->slot == kSlotResponds) {
+        PCatC(txt[2], "Answers, no speed-up");
         dot[2] = yellowColor;
     } else if (c->ratio100 >= kAbsentRatio) {
-        PSetC(txt[2], "Cache card: unclear - click Run Test");
+        PCatC(txt[2], "Unclear: Run Test");
         dot[2] = yellowColor;
     } else {
-        PSetC(txt[2], "Cache card: NOT FOUND");
+        PCatC(txt[2], "NOT FOUND");
         dot[2] = redColor;
     }
 
     /* 3: is the cache switched on? */
+    PSetC(txt[3], "Cache enabled\t");
     if (!c->is030) {
-        PSetC(txt[3], "Cache switch: not checked");
+        PCatC(txt[3], "Not checked");
     } else if (!c->hwSupport) {
-        PSetC(txt[3], "Cache switch: System can't switch it");
+        PCatC(txt[3], "No System support");
         dot[3] = redColor;
     } else if (c->rbvBit == -1) {
-        PSetC(txt[3], c->userMode ? "Cache switch: not read (VM is on)"
-                                  : "Cache switch: can't be read");
+        PCatC(txt[3], c->userMode ? "Not read (VM on)" : "Can't tell");
         dot[3] = yellowColor;
     } else if (c->extWasOn) {
-        PSetC(txt[3], "Cache switch: ON");
+        PCatC(txt[3], "Yes");
         dot[3] = greenColor;
     } else {
-        PSetC(txt[3], "Cache switch: OFF");
+        PCatC(txt[3], "NO");
         dot[3] = redColor;
     }
 
@@ -1474,9 +1586,9 @@ static void SimpleRows(CacheState *c, Str255 txt[kSRows], long dot[kSRows])
         /* An accelerator's own cache needn't follow the Mac's cache switch
            (the P31 didn't, with Power Central off): no speed-up is no fault. */
         if (accel && c->ratio100 < kAbsentRatio) {
-            PSetC(txt[4], "Speed: ");
+            PSetC(txt[4], "Performance improvement\t");
             PCatFixed2(txt[4], c->ratio100);
-            PCatC(txt[4], "x - its cache didn't switch");
+            PCatC(txt[4], "x (didn't switch)");
             dot[4] = whiteColor;
         }
     }
@@ -1533,27 +1645,34 @@ static void DrawLights(DialogPtr d, short numItems, CacheStateH h)
     }
     SimpleRows(&c, st, sd);
     PaintLight(d, numItems, kItemLight, QuickColor(&c));
-    for (i = 0; i < kSRows; i++) DotOrBlank(d, numItems, kItemSDot + i, sd[i], st[i][0]);
+    for (i = 0; i < kSRows; i++) {
+        DotOrBlank(d, numItems, kItemSDot + i, sd[i], st[i][0]);
+        DrawRow(d, numItems, kItemSRow + i, st[i]);
+    }
 
     if (c.advanced) {
         QuickRows(&c, qt, qd);
         FullRows(&c, ft, fd);
-        for (i = 0; i < kQRows; i++) DotOrBlank(d, numItems, kItemQDot + i, qd[i], qt[i][0]);
+        for (i = 0; i < kQRows; i++) {
+            DotOrBlank(d, numItems, QDotItem(i), qd[i], qt[i][0]);
+            DrawRow(d, numItems, QRowItem(i), qt[i]);
+        }
         PaintLight(d, numItems, kItemLight2, FullColor(FullVerdict(&c)));
-        for (i = 0; i < kFRows; i++) DotOrBlank(d, numItems, kItemFDot + i, fd[i], ft[i][0]);
+        for (i = 0; i < kFRows; i++) {
+            DotOrBlank(d, numItems, kItemFDot + i, fd[i], ft[i][0]);
+            DrawRow(d, numItems, kItemFRow + i, ft[i]);
+        }
         MoveTo(100, kSimpleBottom + 3);  LineTo(425, kSimpleBottom + 3);
-        MoveTo(100, 280);                LineTo(425, 280);
+        MoveTo(100, 296);                LineTo(425, 296);
     }
     SetPort(savePort);
 }
 
 static void ShowResults(DialogPtr d, short numItems, CacheStateH h)
 {
-    Str255 s, qt[kQRows], ft[kFRows];
-    long qd[kQRows], fd[kFRows];
+    Str255 s;
     CacheState c = **h;
-    Boolean tested = c.state != kNotTested;
-    short f = FullVerdict(&c), i;
+    short f = FullVerdict(&c);
     GrafPtr savePort;
 
     GetPort(&savePort);
@@ -1562,16 +1681,7 @@ static void ShowResults(DialogPtr d, short numItems, CacheStateH h)
     /* ===== Quick Check: is the cache speeding things up? ===== */
     QuickVerdictText(&c, s);
     SetItemText(d, numItems, kItemStatus, s);
-    {
-        Str255 st[kSRows];
-        long sd[kSRows];
-        SimpleRows(&c, st, sd);
-        for (i = 0; i < kSRows; i++) SetItemText(d, numItems, kItemSRow + i, st[i]);
-    }
-
-    QuickRows(&c, qt, qd);
-    if (!tested) PSetC(qt[0], "Slot, cache switch, speed, data, CPU");
-    for (i = 0; i < kQRows; i++) SetItemText(d, numItems, kItemQRow + i, qt[i]);
+    /* the rows themselves are drawn by DrawLights (user items) */
 
     /* ===== Full Test: are the card's memory chips healthy? ===== */
     switch (f) {
@@ -1594,9 +1704,6 @@ static void ShowResults(DialogPtr d, short numItems, CacheStateH h)
         default:               PSetC(s, "Waiting\xC9"); break;
     }
     SetItemText(d, numItems, kItemStatus2, s);
-
-    FullRows(&c, ft, fd);
-    for (i = 0; i < kFRows; i++) SetItemText(d, numItems, kItemFRow + i, ft[i]);
 
     DrawLights(d, numItems, h);
     SetPort(savePort);
