@@ -80,14 +80,15 @@ resource 'DITL' (-4064) {
         /* 36 panel icon         */ {6, 393, 38, 425}, UserItem { disabled },
         /* 37 "?" (About box)    */ {12, 370, 28, 386}, UserItem { enabled },
         /* 38 6th Quick Check row */ {276, 120, 292, 425}, UserItem { enabled },
-        /* 39 its dot            */ {279, 104, 289, 114}, UserItem { enabled }
+        /* 39 its dot            */ {279, 104, 289, 114}, UserItem { enabled },
+        /* 40 Copy Report        */ {142, 145, 162, 235}, Button { enabled, "Copy Report" }
     }
 };
 
 /* About box: click the "?" left of the icon at the top right. ^0 = version (from 'vers' 1),
    ^1 = build date. IDs stay in the cdev's own range (-4064..-4033). */
 resource 'ALRT' (-4063) {
-    {0, 0, 258, 340},
+    {0, 0, 278, 340},
     -4063,
     { OK, visible, silent; OK, visible, silent; OK, visible, silent; OK, visible, silent },
     centerMainScreen
@@ -95,7 +96,7 @@ resource 'ALRT' (-4063) {
 
 resource 'DITL' (-4063) {
     {
-        /* 1 */ {226, 260, 246, 325}, Button { enabled, "OK" },
+        /* 1 */ {246, 260, 266, 325}, Button { enabled, "OK" },
         /* 2 */ {14, 16, 46, 48}, Icon { disabled, -4064 },
         /* 3 */ {12, 64, 30, 310}, StaticText { disabled, "IIci Cache Check" },
         /* 4 */ {32, 64, 50, 310}, StaticText { disabled, "Version ^0" },
@@ -103,10 +104,12 @@ resource 'DITL' (-4063) {
         /* 6 */ {68, 64, 86, 330}, StaticText { disabled, "Tests IIci cache cards." },
         /* 7 */ {94, 16, 130, 330}, StaticText { disabled,
             "Click a big light for a summary, or any row for what it checks and what its answer means." },
-        /* 8 */ {136, 16, 220, 330}, StaticText { disabled,
+        /* 8 */ {136, 16, 240, 330}, StaticText { disabled,
             "Green = good, red = problem, yellow = unclear, blue = accelerator, "
             "white = not tested or not needed. Advanced runs every test, "
-            "including the chip test (Virtual Memory off). More in the Read Me." }
+            "including the chip test (Virtual Memory off); Option-click Run Test "
+            "there (it reads Test x128 while Option is down) to repeat it 128 times. "
+            "Copy Report puts everything on the clipboard." }
     }
 };
 
@@ -153,7 +156,7 @@ resource 'STR ' (-4064) {
 };
 
 resource 'vers' (1) {
-    0x01, 0x11, release, 0x00, verUS,
-    "1.1.1",
-    "1.1.1, tests IIci cache cards"
+    0x01, 0x12, release, 0x00, verUS,
+    "1.1.2",
+    "1.1.2, tests IIci cache cards"
 };

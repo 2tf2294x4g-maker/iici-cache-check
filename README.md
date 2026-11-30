@@ -23,6 +23,13 @@ chips healthy?
   [`MacTest-Pro-notes.md`](MacTest-Pro-notes.md)).
 - **Click any row** for what it checks and what its answer means, or a **big light** for a summary
   of the rows that aren't green.
+- **Test x128**: hold Option in Advanced and Run Test becomes Test x128, which repeats every chip
+  test 128 times, as MacTest Pro does, to catch intermittent faults (about 3 minutes on a IIci;
+  click to stop). A failure names the failing bits by byte lane, e.g. "bits 8-15": the data path
+  is four byte-wide SRAMs, so a lane points at one chip.
+- **Copy Report** puts every row and the raw measurements on the clipboard as text, ready for a
+  forum post: date, System, addressing mode, RAM, read times, RBV bits, probe answers, the timing
+  of every block in the capacity sweep, the chip layout and any failure.
 - Recognises accelerators such as the DayStar PowerCache (P31) and skips the chip test for them.
 - Safe by design: nothing is written to the card unless both test windows answer, VM is confirmed
   off, the RBV register bit confirms the cache is off, and a restart lock is in place. If the
@@ -42,6 +49,10 @@ On a real Macintosh IIci (25 MHz), System 7.5.5, VM off, version 1.1.1 (2026-11-
 | Apple IIci Cache Card | data + tag | no response | 1.89x | 32 KB | all green: data 8192x32, tag 2048x21 |
 | DayStar PowerCache P31 (50 MHz) | data + tag | responding | 2.35x | 32 KB | n/a (accelerator) |
 
+Version 1.1.2 on the same Mac and Apple card: Test x128 ran 128 clean passes in about 3 minutes,
+and the report's sweep read about 41 ms per block from 1K to 32K, then 98-101 ms from 64K up
+(2.3-2.4x): a sharp step at the card's 32 KB.
+
 Reported on 68kMLA (System 7.1, version 1.1):
 
 | Card | Speed-up | Capacity | Chip test |
@@ -60,7 +71,7 @@ plus status bits 8-11, most likely one valid bit per longword of a 16-byte line.
 
 ## Install
 
-Download `IIci-Cache-Check-1.1.1.bin` (MacBinary) or `IIci-Cache-Check-1.1.1.dsk` (1.4 MB HFS floppy image)
+Download `IIci-Cache-Check-1.1.2.bin` (MacBinary) or `IIci-Cache-Check-1.1.2.dsk` (1.4 MB HFS floppy image)
 from the release, and drop the control panel on the System Folder. No restart needed.
 
 ## Build

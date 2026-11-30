@@ -71,7 +71,8 @@ enum {
     kItemIcon    = 36,      /* the panel's own icon, top right */
     kItemHelp    = 37,      /* "?" circle under it: About box */
     kItemQRow6   = 38,      /* 6th Quick Check row (added in 1.0.1) */
-    kItemQDot6   = 39
+    kItemQDot6   = 39,
+    kItemReport  = 40       /* "Copy Report" button (added in 1.1.2) */
 };
 #define kSRows 5
 #define kSimpleBottom 168           /* window bottom, simple view (= 'nrct') */
@@ -178,6 +179,8 @@ typedef struct {
     /* cache size by timing (zigzagjoe's method, 68kMLA 2026-11-29) */
     short sizeKB;           /* 0 = not measured, -1 = no step found, else KB */
     short sweepMaxKB;       /* largest block timed */
+    short sweepN;           /* blocks timed: 1K, 2K, ... (for the report) */
+    unsigned long sweepUs[9];   /* best time per block, microseconds */
 
     /* card RAM test */
     short card;
@@ -189,9 +192,15 @@ typedef struct {
     short cacheLeftOff;     /* flush failed after the chip test: cache kept OFF */
     short offResult;        /* DisableExtCache's D0 before the chip test */
     short offRBV;           /* RBV port B read after it (-1 = not read) */
+    short extended;         /* Option-click Run Test: repeat the chip tests */
+    short passesDone;       /* chip-test passes completed (1 normally) */
+    short failPass;         /* pass that failed (0 = none) */
+    short extStopped;       /* extended run stopped by a click */
+    short optShown;         /* Run Test currently reads "Test x128" */
 } CacheState, **CacheStateH;
 
 static void MacLine(CacheState *c, Str255 s, short width);
+static void SetItemText(DialogPtr d, short numItems, short item, Str255 s);
 
 /* ------------------------------------------------------------------ */
 /* low-level helpers                                                    */
@@ -644,6 +653,7 @@ static void SizeSweep(CacheStateH h)
 
     (*h)->sizeKB = 0;
     (*h)->sweepMaxKB = 0;
+    (*h)->sweepN = 0;
     for (maxKB = kSweepMaxKB; maxKB >= kSweepMinKB; maxKB >>= 1) {
         p = NewPtr(maxKB * 1024L);
         if (p) break;
@@ -661,12 +671,12 @@ static void SizeSweep(CacheStateH h)
             t = TimeReads((volatile long *)p, bytes, kSweepReads);
             if (t < best) best = t;
         }
+        if ((*h)->sweepN < 9) (*h)->sweepUs[(*h)->sweepN++] = best;
         if (kb == 1) {
             base = best;
-        } else if (best * 100UL > base * (unsigned long)kStepPct) {
+        } else if (!found && best * 100UL > base * (unsigned long)kStepPct) {
             (*h)->sizeKB = (short)(kb / 2);          /* the last block that fit */
-            found = 1;
-            break;
+            found = 1;          /* keep timing the rest, for the report */
         }
     }
     (*h)->sweepMaxKB = (short)maxKB;
@@ -909,6 +919,21 @@ static long CardTestFn(void *p)
     return 0;
 }
 
+/* Extended test (Option-click Run Test): repeat every chip test on the
+   layout the first pass learned, like MacTest Pro's 128 passes. */
+#define kExtPasses 128
+static long CardRepeatFn(void *p)
+{
+    CardTest *t = (CardTest *)p;
+    if (!ChipTests(kCardData, t->dStride, t->dSpan, t->dMask, t)) {
+        t->result = kCardDataFail; return 0;
+    }
+    if (!ChipTests(kCardTag, t->tStride, t->tSpan, t->tMask, t)) {
+        t->result = kCardTagFail; return 0;
+    }
+    return 0;
+}
+
 /* After DisableExtCache: does the hardware agree? Uses the RBV bit found
    by CheckRBV (or the documented bit 0 = disabled). With no RBV reading,
    only the call's own result can be used. */
@@ -929,7 +954,7 @@ static Boolean CacheReadsOff(CacheStateH h)
     return (pb & (1 << bit)) == ((*h)->rbvOff & (1 << bit));
 }
 
-static void RunCardTest(CacheStateH h)
+static void RunCardTest(CacheStateH h, DialogPtr d, short numItems)
 {
     CardTest t;
     long vm = 0;
@@ -937,6 +962,9 @@ static void RunCardTest(CacheStateH h)
     CursHandle watch;
 
     (*h)->card = kCardNotRun;
+    (*h)->passesDone = 0;
+    (*h)->failPass = 0;
+    (*h)->extStopped = 0;
     if ((*h)->machType != gestaltMacIIciType || !(*h)->is030 || (*h)->accel) return;
 
     (*h)->cacheLeftOff = 0;
@@ -985,6 +1013,30 @@ static void RunCardTest(CacheStateH h)
 
     if (Run52(CardTestFn, &t) < 0)
         t.result = kCardBusError;
+    (*h)->passesDone = 1;
+
+    /* Extended: more passes. Each pass runs with interrupts off (well under
+       a second); between passes they come back on, so the clock and mouse
+       keep going. The caches stay off throughout. A click stops it. */
+    if ((*h)->extended && (t.result == kCardPass || t.result == kCardPassTagUnknown)) {
+        short keep = t.result, pass;
+        for (pass = 2; pass <= kExtPasses; pass++) {
+            Str255 m;
+            PSetC(m, "Extended test: pass ");
+            PCatNum(m, pass);
+            PCatC(m, " of 128 - click to stop");
+            SetItemText(d, numItems, kItemStatus2, m);
+            if (Button()) {
+                (*h)->extStopped = 1;
+                while (Button()) ;
+                FlushEvents(mDownMask | mUpMask, 0);
+                break;
+            }
+            if (Run52(CardRepeatFn, &t) < 0) t.result = kCardBusError;
+            if (t.result != keep) { (*h)->failPass = pass; break; }
+            (*h)->passesDone = pass;
+        }
+    }
 
     {
         unsigned short sr = IntsOff();
@@ -1822,6 +1874,57 @@ static void DrawLights(DialogPtr d, short numItems, CacheStateH h)
     SetPort(savePort);
 }
 
+/* Which 8-bit byte lanes the failing bits are in: "bits 8-15 + 24-31".
+   The Apple card's 32-bit data path is four byte-wide SRAMs, so a lane
+   points at one chip. */
+static void LaneText(Str255 s, unsigned long diff)
+{
+    short l, first = 1;
+    PCatC(s, "bits ");
+    for (l = 0; l < 4; l++)
+        if (diff & (0xFFUL << (8 * l))) {
+            if (!first) PCatC(s, " + ");
+            PCatNum(s, 8 * l);
+            PCatC(s, "-");
+            PCatNum(s, 8 * l + 7);
+            first = 0;
+        }
+}
+
+/* " (128 passes)" after an extended run; " (stopped at 37)" if clicked off */
+static void PassCount(Str255 s, CacheState *c)
+{
+    if (c->passesDone <= 1 && !c->extStopped) return;
+    PCatC(s, c->extStopped ? " (stopped at " : " (");
+    PCatNum(s, c->passesDone);
+    PCatC(s, c->extStopped ? ")" : " passes)");
+}
+
+static void FailVerdict(Str255 s, CacheState *c)
+{
+    switch (c->card) {
+        case kCardDataBits:
+            PSetC(s, "Data chips FAILED: ");
+            LaneText(s, ~c->dMask);
+            break;
+        case kCardDataFail:
+            PSetC(s, "Data chips FAILED: ");
+            LaneText(s, (c->failGot ^ c->failWant) & c->dMask);
+            break;
+        case kCardTagFail:
+            PSetC(s, "Tag chips FAILED: ");
+            LaneText(s, (c->failGot ^ c->failWant) & c->tMask);
+            break;
+        default:
+            PSetC(s, "Tag chips FAILED");
+            break;
+    }
+    if (c->failPass > 1) {
+        PCatC(s, ", pass ");
+        PCatNum(s, c->failPass);
+    }
+}
+
 static void ShowResults(DialogPtr d, short numItems, CacheStateH h)
 {
     Str255 s;
@@ -1846,8 +1949,11 @@ static void ShowResults(DialogPtr d, short numItems, CacheStateH h)
         case kFullNoCard:      PSetC(s, "No card RAM found at the test address"); break;
         case kFullNoRAM:       PSetC(s, "No card RAM found at the test address"); break;
         case kFullNoAccess:    PSetC(s, "Card works; it has no chip-test access"); break;
-        case kFullFailed:      PSetC(s, "Card memory chips FAILED"); break;
-        case kFullPass:        PSetC(s, "Card memory chips are healthy"); break;
+        case kFullFailed:      FailVerdict(s, &c); break;
+        case kFullPass:
+            PSetC(s, "Card memory chips are healthy");
+            PassCount(s, &c);
+            break;
         case kFullPassTagUnconfirmed: PSetC(s, "Chips pass; layout isn't Apple's 32K card"); break;
         case kFullNotSafe:
             PSetC(s, c.card == kCardNoVMInfo ? "Can't confirm VM is off - not run"
@@ -2009,6 +2115,210 @@ static void ShowLightHelp(CacheStateH h, DialogPtr d, short numItems, short it)
     Alert(kRowAlert, 0);
 }
 
+/* Holding Option in Advanced turns "Run Test" into "Test x128", the
+   extended chip test an Option-click starts (the classic Mac way to show
+   what Option will do). Changed only when the state flips. */
+/* Is Option down right now? Read the keyboard itself: the null events
+   the Control Panel hands a cdev don't reliably carry live modifiers. */
+static Boolean OptionDown(void)
+{
+    uint8_t km[16];
+    GetKeys(km);
+    return (km[0x3A >> 3] & (1 << (0x3A & 7))) != 0;   /* key code $3A */
+}
+
+static void UpdateRunTitle(DialogPtr d, short numItems, CacheStateH h, EventRecord *e)
+{
+    (void)e;
+    short want = (*h)->advanced && OptionDown() ? 1 : 0;
+    short type; Handle ih; Rect r; Str255 t;
+#ifdef FORCE_OPTION                 /* emulator test builds: as if Option were held */
+    want = (*h)->advanced;
+#endif
+    if (want == (*h)->optShown) return;
+    (*h)->optShown = want;
+    GetDialogItem(d, numItems + kItemTest, &type, &ih, &r);
+    PSetC(t, want ? "Test x128" : "Run Test");
+    if (ih) SetControlTitle((ControlHandle)ih, t);
+}
+
+/* ---- Copy Report: every row plus the raw numbers, as text ---- */
+
+/* Pascal string into the buffer; a row's tab becomes ": " */
+static void RAddP(Ptr buf, long *n, const unsigned char *p)
+{
+    short i;
+    for (i = 1; i <= p[0] && *n < 3990; i++) {
+        if (p[i] == '\t') { buf[(*n)++] = ':'; buf[(*n)++] = ' '; }
+        else buf[(*n)++] = (char)p[i];
+    }
+}
+static void RAddC(Ptr buf, long *n, const char *c)
+{
+    while (*c && *n < 3990) buf[(*n)++] = *c++;
+}
+static void RLine(Ptr buf, long *n) { if (*n < 3998) buf[(*n)++] = '\r'; }
+
+static void RRows(Ptr buf, long *n, Str255 *txt, long *dot, short rows)
+{
+    short i;
+    for (i = 0; i < rows; i++) {
+        if (txt[i][0] == 0) continue;
+        RAddC(buf, n, "  ");
+        RAddP(buf, n, txt[i]);
+        RAddC(buf, n, " [");
+        RAddC(buf, n, ColourName(dot[i]));
+        RAddC(buf, n, "]");
+        RLine(buf, n);
+    }
+}
+
+static void RItem(Ptr buf, long *n, DialogPtr d, short numItems, short item)
+{
+    short type; Handle ih; Rect r; Str255 v;
+    GetDialogItem(d, numItems + item, &type, &ih, &r);
+    if (ih) { GetDialogItemText(ih, v); RAddP(buf, n, v); }
+}
+
+static void CopyReport(CacheStateH h, DialogPtr d, short numItems)
+{
+    Str255 txt[kQRows > kSRows ? kQRows : kSRows], s, none;
+    long dot[kQRows > kSRows ? kQRows : kSRows], n = 0, v;
+    CacheState c = **h;
+    Handle vh = Get1Resource('vers', 1);
+    Ptr buf = NewPtr(4000);
+    short i;
+
+    if (!buf) { SysBeep(1); return; }
+    RAddC(buf, &n, "IIci Cache Check ");
+    if (vh && *vh) { unsigned char *p = (unsigned char *)*vh + 6; BlockMove(p, s, p[0] + 1); RAddP(buf, &n, s); }
+    RAddC(buf, &n, " report");
+    RLine(buf, &n);
+    {   /* when: the Mac's clock, in the Mac's own date and time format */
+        unsigned long secs;
+        GetDateTime(&secs);
+        IUDateString((long)secs, longDate, s);
+        RAddP(buf, &n, s);
+        RAddC(buf, &n, ", ");
+        IUTimeString((long)secs, false, s);
+        RAddP(buf, &n, s);
+        RLine(buf, &n);
+    }
+    if (Gestalt('sysv', &v) == noErr) {
+        PSetC(s, "System ");
+        PCatNum(s, ((v >> 12) & 15) * 10 + ((v >> 8) & 15));
+        PCatC(s, "."); PCatNum(s, (v >> 4) & 15);
+        if (v & 15) { PCatC(s, "."); PCatNum(s, v & 15); }
+        RAddP(buf, &n, s);
+    }
+    if (Gestalt(gestaltAddressingModeAttr, &v) == noErr)
+        RAddC(buf, &n, (v & (1L << gestalt32BitAddressing)) ? ", 32-bit addressing" : ", 24-bit addressing");
+    if (Gestalt(gestaltVMAttr, &v) == noErr) RAddC(buf, &n, (v & 1) ? ", VM on" : ", VM off");
+    if (Gestalt(gestaltPhysicalRAMSize, &v) == noErr) {
+        PSetC(s, ", ");
+        PCatNum(s, (v + (512L * 1024)) / (1024L * 1024));
+        PCatC(s, " MB RAM");
+        RAddP(buf, &n, s);
+    }
+    RLine(buf, &n);
+    if (c.state == kNotTested) { RAddC(buf, &n, "(not tested yet)"); RLine(buf, &n); }
+
+    RLine(buf, &n);
+    RAddC(buf, &n, "Quick Check: "); RItem(buf, &n, d, numItems, kItemStatus); RLine(buf, &n);
+    SimpleRows(&c, txt, dot); RRows(buf, &n, txt, dot, kSRows);
+    RAddC(buf, &n, "Each test:"); RLine(buf, &n);
+    QuickRows(&c, txt, dot);  RRows(buf, &n, txt, dot, kQRows);
+    if (c.advanced) {
+        RAddC(buf, &n, "Full Test: "); RItem(buf, &n, d, numItems, kItemStatus2); RLine(buf, &n);
+        FullRows(&c, txt, dot); RRows(buf, &n, txt, dot, kFRows);
+    }
+
+    RLine(buf, &n);
+    RAddC(buf, &n, "Measurements:"); RLine(buf, &n);
+    PSetC(s, "  Clock: "); PCatNum(s, c.mhz10 / 10); PCatC(s, ".");
+    PCatNum(s, c.mhz10 % 10); PCatC(s, " MHz");
+    RAddP(buf, &n, s); RLine(buf, &n);
+    PSetC(s, "  Reads, cache on: "); PCatNum(s, c.onUs); PCatC(s, " us");
+    RAddP(buf, &n, s); RLine(buf, &n);
+    PSetC(s, "  Reads, cache off: "); PCatNum(s, c.offUs); PCatC(s, " us");
+    PCatC(s, " ("); PCatFixed2(s, c.ratio100); PCatC(s, "x)");
+    RAddP(buf, &n, s); RLine(buf, &n);
+    PSetC(s, "  RBV port B: on "); PCatHex(s, c.rbvOn, 2);
+    PCatC(s, ", off "); PCatHex(s, c.rbvOff, 2);
+    if (c.rbvBit >= 0) { PCatC(s, ", cache bit "); PCatNum(s, c.rbvBit); }
+    else PCatC(s, ", no bit moved");
+    RAddP(buf, &n, s); RLine(buf, &n);
+    {
+        static const char *ans[3] = { "not probed", "answers", "no answer" };
+        PSetC(s, "  $52000000 data window: ");  PCatC(s, ans[c.dataSlot]);
+        RAddP(buf, &n, s); RLine(buf, &n);
+        PSetC(s, "  $52800000 tag window: ");   PCatC(s, ans[c.tagSlot]);
+        RAddP(buf, &n, s); RLine(buf, &n);
+        PSetC(s, "  $520F0000 DayStar probe: "); PCatC(s, ans[c.slot]);
+        RAddP(buf, &n, s); RLine(buf, &n);
+    }
+    if (c.sweepN) {
+        RAddC(buf, &n, "  Capacity sweep (128K reads per block, time vs 1K):"); RLine(buf, &n);
+        for (i = 0; i < c.sweepN; i++) {
+            long kb = 1L << i;
+            PSetC(s, kb < 10 ? "     " : kb < 100 ? "    " : "   ");
+            PCatNum(s, kb); PCatC(s, "K  ");
+            PCatNum(s, (long)c.sweepUs[i]); PCatC(s, " us  ");
+            if (c.sweepUs[0]) PCatFixed2(s, (long)((c.sweepUs[i] * 100UL + c.sweepUs[0] / 2) / c.sweepUs[0]));
+            PCatC(s, "x");
+            if (c.sizeKB > 0 && kb == c.sizeKB) PCatC(s, "  <- cache size");
+            RAddP(buf, &n, s); RLine(buf, &n);
+        }
+        if (c.sizeKB < 0) {
+            PSetC(s, "  No step found up to "); PCatNum(s, c.sweepMaxKB); PCatC(s, " KB");
+            RAddP(buf, &n, s); RLine(buf, &n);
+        }
+    } else if (c.state != kNotTested) {
+        RAddC(buf, &n, "  Capacity sweep: not run (no memory)"); RLine(buf, &n);
+    }
+    if (c.dStride) {
+        PSetC(s, "  Data SRAM: mask "); PCatHex(s, c.dMask, 8);
+        PCatC(s, ", stride "); PCatNum(s, c.dStride);
+        PCatC(s, ", span "); PCatNum(s, c.dSpan);
+        RAddP(buf, &n, s); RLine(buf, &n);
+    }
+    if (c.tStride) {
+        PSetC(s, "  Tag SRAM: mask "); PCatHex(s, c.tMask, 8);
+        PCatC(s, ", stride "); PCatNum(s, c.tStride);
+        PCatC(s, ", span "); PCatNum(s, c.tSpan);
+        RAddP(buf, &n, s); RLine(buf, &n);
+    }
+    if (c.passesDone > 1 || c.extStopped) {
+        PSetC(s, "  Chip test passes: "); PCatNum(s, c.passesDone);
+        if (c.extStopped) PCatC(s, " (stopped)");
+        RAddP(buf, &n, s); RLine(buf, &n);
+    }
+    if (c.card == kCardDataFail || c.card == kCardTagFail) {
+        static const char *names[4] = { "pattern", "Mod-3 up", "Mod-3 down", "March" };
+        PSetC(s, "  Failure: ");
+        PCatC(s, c.card == kCardDataFail ? "data, " : "tag, ");
+        PCatC(s, names[c.failTest & 3]);
+        if (c.failPass > 1) { PCatC(s, ", pass "); PCatNum(s, c.failPass); }
+        RAddP(buf, &n, s); RLine(buf, &n);
+        PSetC(s, "    at +"); PCatHex(s, c.failOff, 5);
+        PCatC(s, ": read "); PCatHex(s, c.failGot, 8);
+        PCatC(s, ", wrote "); PCatHex(s, c.failWant, 8);
+        RAddP(buf, &n, s); RLine(buf, &n);
+    }
+
+    ZeroScrap();
+    PutScrap(n, 'TEXT', buf);
+    DisposePtr(buf);
+
+    PSetC(s, "Report copied");
+    PSetC(txt[0], "Every row and the raw measurements are on the clipboard. Paste them into a text file or a forum post.");
+    PSetC(txt[1], c.advanced ? "" : "Tip: click Advanced first to include each test and the chip test.");
+    none[0] = 0;
+    ParamText(s, txt[0], txt[1], none);
+    InitCursor();
+    Alert(kRowAlert, 0);
+}
+
 /* ------------------------------------------------------------------ */
 /* entry point                                                          */
 
@@ -2058,9 +2368,13 @@ pascal long CacheCdevMain(short message, short item, short numItems,
                     (*h)->cardPending = 1;
                 }
                 ShowResults(cpDialog, numItems, h);
+            } else if (item - numItems == kItemReport) { /* Copy Report */
+                CopyReport(h, cpDialog, numItems);
             } else if (item - numItems == kItemTest) {   /* Run Test */
                 (*h)->state = kNotTested;
                 if ((*h)->advanced) {            /* both tests */
+                    /* Option-click: the chip tests 128 times (MacTest Pro's count) */
+                    (*h)->extended = ((theEvent && (theEvent->modifiers & optionKey)) || OptionDown()) ? 1 : 0;
                     (*h)->card = kCardNotRun;
                     (*h)->cardPending = 1;
                 } else {                         /* Quick Check only */
@@ -2071,6 +2385,7 @@ pascal long CacheCdevMain(short message, short item, short numItems,
             break;
 
         case nulDev:
+            UpdateRunTitle(cpDialog, numItems, h, theEvent);
             if ((*h)->pending) {
                 (*h)->pending = 0;
                 RunTest(h);
@@ -2089,9 +2404,13 @@ pascal long CacheCdevMain(short message, short item, short numItems,
                 if (!(*h)->accel && (*h)->is030 &&
                     ((*h)->slot != kSlotEmpty || (*h)->ratio100 >= kWorkingRatio) &&
                     (*h)->machType == gestaltMacIIciType)
-                    RunCardTest(h);
+                    RunCardTest(h, cpDialog, numItems);
+                (*h)->extended = 0;
                 (*h)->cardPending = 0;
                 ShowResults(cpDialog, numItems, h);
+#ifdef REPORT_ON_OPEN           /* emulator test builds: copy the report */
+                CopyReport(h, cpDialog, numItems);
+#endif
 #ifdef LIGHTHELP_ON_OPEN         /* emulator test builds: show a light's summary */
                 ShowLightHelp(h, cpDialog, numItems, LIGHTHELP_ON_OPEN);
 #endif
