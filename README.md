@@ -61,6 +61,10 @@ Reported on 68kMLA (System 7.1, version 1.1):
 | Micron Xceed 128 KB | 1.91x | 128 KB | no test access |
 | DayStar FastCache IIci 64 KB | 1.91x | 64 KB | no test access |
 
+The Micron can't answer any probe: it only responds to reads the CPU may cache, and our probes
+are cache-inhibited. See [`Micron-XCeed-notes.md`](Micron-XCeed-notes.md), from Bolle's schematic
+and GAL dumps.
+
 A response at the test interface means something is in the slot, not that it is an Apple card: the
 P31 answers there too. The timing sweep and the chip test agree on the Apple card's 32 KB, and the sweep
 also sized the P31's cache, which has no Apple test window. With DayStar's Power Central disabled,

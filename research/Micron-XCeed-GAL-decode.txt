@@ -1,0 +1,102 @@
+Micron XCeed IIci-128 GAL equations (ATF16V8B), decoded 2026-11-30 with decode_micron.py
+from the U1-U4 .jed dumps and schematic Bolle posted on 68kMLA. See ../Micron-XCeed-notes.md.
+n = active low; := registered; # = OR. N1..N8 are unnamed nets on the schematic.
+
+U1.jed: mode=registered XOR=00001100 AC1=00000011
+  !U5_D4 := A2 & A3 & N2
+      # !N5 & N6 & !N2
+      # !U5_Q4 & MATCH & N2
+      # !U5_D4 & !N2
+  !U5_D3 := !A2 & A3 & N2
+      # N5 & !N6 & !N2
+      # !U5_Q3 & MATCH & N2
+      # !U5_D3 & !N2
+  !U5_D1 := !A2 & !A3 & N2
+      # N5 & N6 & !N2
+      # !U5_Q1 & MATCH & N2
+      # !U5_D1 & !N2
+  !U5_D2 := A2 & !A3 & N2
+      # !N5 & !N6 & !N2
+      # !U5_Q2 & MATCH & N2
+      # !U5_D2 & !N2
+  N5 := A2 & N2
+      # !N5 & !N2
+  N6 := A3 & N2
+      # N5 & !N6 & !N2
+      # !N5 & N6 & !N2
+  pin 13 p13: comb, OE never (input or unused)
+  !VALID = !U5_Q4 & A2 & A3
+      # !U5_Q3 & !A2 & A3
+      # !U5_Q2 & A2 & !A3
+      # !U5_Q1 & !A2 & !A3
+      OE = !p13
+U2.jed: mode=simple XOR=00000000 AC1=00000110
+  !nTAG_WE = !N3 & !N4 & !nAS
+  !nU11_WE = !N3 & !N4 & !nAS
+      # MATCH & !A30 & !A0 & !A1 & !N7 & !N3 & !nAS & !VALID
+  !nU7_WE = !N3 & !N4 & !nAS
+      # MATCH & !A30 & !A0 & A1 & !N7 & !N3 & !nAS & !VALID
+      # MATCH & !A30 & !A1 & !nSIZ1 & !nSIZ0 & !N7 & !N3 & !nAS & !VALID
+      # MATCH & !A30 & !A1 & nSIZ1 & nSIZ0 & !N7 & !N3 & !nAS & !VALID
+      # MATCH & !A30 & A0 & !A1 & !nSIZ0 & !N7 & !N3 & !nAS & !VALID
+  !nU6_WE = !N3 & !N4 & !nAS
+      # MATCH & !A30 & A0 & A1 & !N7 & !N3 & !nAS & !VALID
+      # MATCH & !A30 & A0 & nSIZ1 & nSIZ0 & !N7 & !N3 & !nAS & !VALID
+      # MATCH & !A30 & !nSIZ1 & !nSIZ0 & !N7 & !N3 & !nAS & !VALID
+      # MATCH & !A30 & A1 & nSIZ1 & !N7 & !N3 & !nAS & !VALID
+  !nU10_WE = !N3 & !N4 & !nAS
+      # MATCH & !A30 & A0 & !A1 & !N7 & !N3 & !nAS & !VALID
+      # MATCH & !A30 & !A1 & !nSIZ0 & !N7 & !N3 & !nAS & !VALID
+      # MATCH & !A30 & !A1 & nSIZ1 & !N7 & !N3 & !nAS & !VALID
+  pin 14 N7: input
+  pin 13 DBUF_DIR: input
+  !nDBUF_OE = !N3 & !N4 & !nAS
+      # !N7 & !N3 & !nAS
+      # DBUF_DIR & !nAS
+U3.jed: mode=registered XOR=00000000 AC1=00011101
+  !N1 := nAS
+      # N2 & tp13
+      # !N2 & !N3
+  !N2 := !nAS & !tp13
+  !N3 := !nAS & nSTERM & !tp13
+  !nTAGRESET = !nRESET
+      # !nCFLUSH
+      OE = !nU3_OE
+  !nHALT = !nAS & !MATCH & DBUF_DIR
+      # VALID & !nAS & DBUF_DIR
+      OE = DBUF_DIR
+  !nBERR = !nAS & !MATCH & DBUF_DIR
+      # VALID & !nAS & DBUF_DIR
+      OE = DBUF_DIR
+  !tp13 := !nAS
+  !N8 = !nAS & !MATCH & DBUF_DIR
+      # VALID & !nAS & DBUF_DIR
+      OE = !nU3_OE
+U4.jed: mode=registered XOR=00000000 AC1=01110111
+  !N4 := !N8 & CACHE
+  !N7 = !FC0 & !RnW
+      # !FC1 & !RnW
+      OE = !U4_PD
+  !nSRAM_OE = N4 & nBGACK & !tp15 & nCIOUT & !FC1 & RnW
+      # N4 & nBGACK & !tp15 & !FC0 & nCIOUT & RnW
+      # nAS
+      OE = !U4_PD
+  !DBUF_DIR = !RnW
+      # tp15
+      # !nCIOUT
+      # !N4
+      # !nBGACK
+      # FC0 & FC1
+      OE = !U4_PD
+  !tp15 := nBGACK & !nCENABLE
+  !CACHE = !RnW
+      # tp15
+      # !nCIOUT
+      # !N4
+      # !nBGACK
+      # FC0 & FC1
+      OE = !U4_PD
+  !nSTERM = N4 & nBGACK & !tp15 & CACHE & nCIOUT & !FC1 & RnW
+      # N4 & nBGACK & !tp15 & !FC0 & CACHE & nCIOUT & RnW
+      OE = !nSRAM_OE
+  pin 12 RnW: comb, OE never (input or unused)

@@ -141,6 +141,7 @@ Version 1.1, same Mac:
 Reported on 68kMLA (System 7.1, no cache software), version 1.1:
  - ATTO Cache C1 64 KB: 1.90x, capacity 64 KB; answers $52000000 and $520F0000; no chip-test access;
  - Micron Xceed 128 KB: 1.91x, capacity 128 KB; answers neither probe; no chip-test access;
+   (it only answers reads the CPU may cache, and the probes are cache-inhibited: Bolle's GAL dumps);
  - DayStar FastCache IIci 64 KB: 1.91x, capacity 64 KB; answers neither probe; no chip-test access.
 Also in MAME (no cache card emulated; MAME never gives bus errors, so there the probes always
 respond, and its RBV cache bit never moves, so the Full Test is not run: "Cache not confirmed off").
