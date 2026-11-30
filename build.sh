@@ -21,7 +21,7 @@ python3 make_icon.py build/icon.r > /dev/null
     showicon.c -o build/showicon.flt
 
 cd build
-"$BIN/Rez" -I "$TC/RIncludes" -I . ../cachecheck.r \
+"$BIN/Rez" -I "$TC/RIncludes" -I . -I .. ../cachecheck.r \
     -t cdev -c CChk \
     -o "IIci Cache Check.bin"
 
