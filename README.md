@@ -20,7 +20,9 @@ chips healthy?
   plus a **Full Test** of the card's own data and tag SRAM through Apple's test window
   (`$5200 0000` data, `$5280 0000` tag; *Macintosh IIci Developer Notes*, ch. 4): our pattern
   test, then the Mod-3 up, Mod-3 down and March tests MacTest Pro runs on this card (see
-  [`MacTest-Pro-notes.md`](MacTest-Pro-notes.md)).
+  [`MacTest-Pro-notes.md`](MacTest-Pro-notes.md)). Apple's own cache card tests were TechStep
+  (1993) and MacTest Pro (by 1995); neither names the failing bits on screen or times the cache
+  (see [`research/Other-diagnostics-checked.md`](research/Other-diagnostics-checked.md)).
 - **Click any row** for what it checks and what its answer means, or a **big light** for a summary
   of the rows that aren't green.
 - **Test x128**: hold Option in Advanced and Run Test becomes Test x128, which repeats every chip

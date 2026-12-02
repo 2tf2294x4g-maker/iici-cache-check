@@ -85,3 +85,12 @@ failing bit. Bit 15 also appears to restart the loop once it is cleared (not tra
   only covered by our speed-up and capacity rows.
 - **Its restore logic is a bit careless**: the 030 caches are left off if the external cache was
   off on entry. We already restore the state we found.
+
+## Apple's other cache card tests
+
+MacTest Pro was not the first. Apple's handheld TechStep tester had a "Cache Card Test (IIci only)"
+in CPU Tests Vol. 3 (early 1993), run through the ROM's Test Manager over the modem port. It
+reports `FAIL: Tag Memory`, `FAIL: Data Memory`, `FAIL: NoCardFound` or `FAIL: Cache Enable`.
+MacTest Pro 1.2 (May 1995) already has the module described above. No Apple diagnostic from
+1989–92 that we found tests the card. Details and sources:
+[`research/Other-diagnostics-checked.md`](research/Other-diagnostics-checked.md).
