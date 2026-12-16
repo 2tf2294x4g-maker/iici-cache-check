@@ -1970,12 +1970,44 @@ static void ShowResults(DialogPtr d, short numItems, CacheStateH h)
 }
 
 /* About box: name, version (from our 'vers' 1 resource, so it matches
-   Get Info) and the date this code was compiled. */
-#define kAboutAlert (-4063)
+   Get Info) and the date this code was compiled. It opens short; "More"
+   shows the help text below (DITL -4063 has the layout). */
+#define kAboutDialog (-4063)
+enum {
+    kAboutOK = 1, kAboutHelp1 = 7, kAboutHelp2 = 8, kAboutHelp3 = 10, kAboutMore = 11,
+    kAboutShortH = 148,         /* window height before "More" */
+    kAboutTallH  = 310          /* after: OK moves down by the difference */
+};
+
+static void AboutExpand(DialogPtr d)
+{
+    short type;
+    Handle ih;
+    Rect r;
+
+    HideDialogItem(d, kAboutMore);
+    GetDialogItem(d, kAboutOK, &type, &ih, &r);
+    OffsetRect(&r, 0, kAboutTallH - kAboutShortH);
+    SetDialogItem(d, kAboutOK, type, ih, &r);
+    MoveControl((ControlHandle)ih, r.left, r.top);
+    ShowDialogItem(d, kAboutHelp1);
+    ShowDialogItem(d, kAboutHelp2);
+    ShowDialogItem(d, kAboutHelp3);
+    SizeWindow(d, d->portRect.right - d->portRect.left, kAboutTallH, false);
+    SetPort(d);
+    EraseRect(&d->portRect);    /* old OK outline and More button */
+    InvalRect(&d->portRect);    /* ModalDialog redraws every item */
+}
+
 static void ShowAbout(void)
 {
     Str255 ver, built, none;
     Handle vh = Get1Resource('vers', 1);
+    DialogPtr d;
+    GrafPtr savePort;
+    GDHandle gd;
+    Rect sr;
+    short item, w, room;
 
     PSetC(ver, "?");
     if (vh && *vh) {
@@ -1985,8 +2017,35 @@ static void ShowAbout(void)
     PSetC(built, __DATE__);                               /* e.g. "Nov 28 2026" */
     none[0] = 0;
     ParamText(ver, built, none, none);
+
+    d = GetNewDialog(kAboutDialog, 0, (WindowPtr)-1);
+    if (!d)
+        return;
+    GetPort(&savePort);
+    HideDialogItem(d, kAboutHelp1);
+    HideDialogItem(d, kAboutHelp2);
+    HideDialogItem(d, kAboutHelp3);
+#ifdef ABOUT_EXPANDED           /* emulator test builds: open with More pressed */
+    AboutExpand(d);
+#endif
+    /* centred across, and placed so the tall version fits below the menu bar
+       (a third of the spare height above it, like an alert) */
+    gd = GetMainDevice();
+    sr = (**gd).gdRect;
+    w = d->portRect.right - d->portRect.left;
+    room = sr.bottom - sr.top - GetMBarHeight() - kAboutTallH;
+    MoveWindow(d, sr.left + (sr.right - sr.left - w) / 2,
+               sr.top + GetMBarHeight() + (room > 30 ? room / 3 : 10), false);
+    SetDialogDefaultItem(d, kAboutOK);
+    ShowWindow(d);
     InitCursor();
-    Alert(kAboutAlert, 0);
+    do {
+        ModalDialog(0, &item);
+        if (item == kAboutMore)
+            AboutExpand(d);
+    } while (item != kAboutOK);
+    DisposeDialog(d);
+    SetPort(savePort);
 }
 
 /* Row details: clicking a row (or its dot) explains it. Topics index

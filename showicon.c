@@ -14,6 +14,7 @@
 #include <Resources.h>
 #include <Memory.h>
 #include <Icons.h>
+#include <Gestalt.h>
 #include <Retro68Runtime.h>
 
 #define kIconID     (-4064)
@@ -35,7 +36,9 @@ pascal void ShowIconMain(void)
        or OpenPort overwrites QuickDraw's pointer to its own globals. */
     struct { QDGlobals qd; long a5slot; } world;
     GrafPort port;
-    long oldA5;
+    CGrafPort cport;
+    long oldA5, qdVersion = 0;
+    Boolean color;
     short h;
 
     RETRO68_RELOCATE();
@@ -43,13 +46,21 @@ pascal void ShowIconMain(void)
     h = (*kNextHCheck == Check(*kNextH)) ? *kNextH : kFirstH;
 
     /* Draw with System 7's Icon Utilities (uses the ICN# mask, any screen
-       depth). Our file is the current resource file during startup. */
+       depth). Our file is the current resource file during startup.
+       The port decides which icon is drawn: a colour port gets the icl8/icl4
+       picture, a black-and-white port only the ICN#. So open a colour port
+       whenever Color QuickDraw is there (every IIci). */
+    color = Gestalt(gestaltQuickdrawVersion, &qdVersion) == noErr
+            && qdVersion >= gestalt8BitQD;
     {
         Rect dst;
 
         oldA5 = SetA5((long)&world.a5slot);
         InitGraf(&world.qd.thePort);
-        OpenPort(&port);
+        if (color)
+            OpenCPort(&cport);
+        else
+            OpenPort(&port);
 
         {
             Rect scr = world.qd.screenBits.bounds;
@@ -63,7 +74,10 @@ pascal void ShowIconMain(void)
         dst.right  = h + 32;
         PlotIconID(&dst, atNone, ttNone, kIconID);
 
-        ClosePort(&port);
+        if (color)
+            CloseCPort(&cport);
+        else
+            ClosePort(&port);
         SetA5(oldA5);
     }
 

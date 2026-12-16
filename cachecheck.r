@@ -86,30 +86,38 @@ resource 'DITL' (-4064) {
 };
 
 /* About box: click the "?" left of the icon at the top right. ^0 = version (from 'vers' 1),
-   ^1 = build date. IDs stay in the cdev's own range (-4064..-4033). */
-resource 'ALRT' (-4063) {
-    {0, 0, 278, 340},
+   ^1 = build date. IDs stay in the cdev's own range (-4064..-4033).
+   It opens short (name, version, build date, credits, OK + More). "More" hides itself,
+   shows items 7, 8 and 10, moves OK down and grows the window (see ShowAbout).
+   Short window: 148 high, OK at 116. Tall: 310 high, OK at 278. */
+resource 'DLOG' (-4063) {
+    {0, 0, 148, 340},
+    dBoxProc, invisible, noGoAway, 0x0,
     -4063,
-    { OK, visible, silent; OK, visible, silent; OK, visible, silent; OK, visible, silent },
-    centerMainScreen
+    "",
+    noAutoCenter            /* ShowAbout places it so the tall version fits */
 };
 
 resource 'DITL' (-4063) {
     {
-        /* 1 */ {246, 260, 266, 325}, Button { enabled, "OK" },
+        /* 1 */ {116, 260, 136, 325}, Button { enabled, "OK" },
         /* 2 */ {14, 16, 46, 48}, Icon { disabled, -4064 },
         /* 3 */ {12, 64, 30, 310}, StaticText { disabled, "IIci Cache Check" },
         /* 4 */ {32, 64, 50, 310}, StaticText { disabled, "Version ^0" },
         /* 5 */ {50, 64, 68, 310}, StaticText { disabled, "Built ^1" },
         /* 6 */ {68, 64, 86, 330}, StaticText { disabled, "Tests IIci cache cards." },
-        /* 7 */ {94, 16, 130, 330}, StaticText { disabled,
+        /* 7 */ {112, 16, 144, 330}, StaticText { disabled,
             "Click a big light for a summary, or any row for what it checks and what its answer means." },
-        /* 8 */ {136, 16, 240, 330}, StaticText { disabled,
+        /* 8 */ {150, 16, 214, 330}, StaticText { disabled,
             "Green = good, red = problem, yellow = unclear, blue = accelerator, "
             "white = not tested or not needed. Advanced runs every test, "
-            "including the chip test (Virtual Memory off); Option-click Run Test "
-            "there (it reads Test x128 while Option is down) to repeat it 128 times. "
-            "Copy Report puts everything on the clipboard." }
+            "including the chip test (Virtual Memory off)." },
+        /* 9 */ {86, 64, 104, 335}, StaticText { disabled, "By Greg Campbell. Icon by slomacuser." },
+        /* 10: a static text item holds at most 255 characters, so the help is split */
+        /* 10 */ {220, 16, 268, 330}, StaticText { disabled,
+            "Option-click Run Test there (it reads Test x128 while Option is down) "
+            "to repeat it 128 times. Copy Report puts everything on the clipboard." },
+        /* 11 */ {116, 180, 136, 245}, Button { enabled, "More" }
     }
 };
 
@@ -156,7 +164,7 @@ resource 'STR ' (-4064) {
 };
 
 resource 'vers' (1) {
-    0x01, 0x12, release, 0x00, verUS,
-    "1.1.2",
-    "1.1.2, tests IIci cache cards"
+    0x01, 0x13, release, 0x00, verUS,
+    "1.1.3",
+    "1.1.3, tests IIci cache cards"
 };

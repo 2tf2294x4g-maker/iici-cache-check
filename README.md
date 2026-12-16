@@ -77,8 +77,11 @@ plus status bits 8-11, most likely one valid bit per longword of a 16-byte line.
 
 ## Install
 
-Download `IIci-Cache-Check-1.1.2.bin` (MacBinary) or `IIci-Cache-Check-1.1.2.dsk` (1.4 MB HFS floppy image)
+Download `IIci-Cache-Check-1.1.3.bin` (MacBinary) or `IIci-Cache-Check-1.1.3.dsk` (1.4 MB HFS floppy image)
 from the release, and drop the control panel on the System Folder. No restart needed.
+
+If the Finder still shows the old black-and-white icon after an update, rebuild the desktop
+(hold Command-Option at startup).
 
 ## Build
 
@@ -104,6 +107,14 @@ Click a big light for a summary:
 About box (MAME):
 
 ![About box](screenshots/about-box.png)
+
+## Credits
+
+The colour icon (version 1.1.3 and later) is by **slomacuser**, who drew it for IIci Cache Check.
+The original icon file is in [`icon/`](icon/); `make_icon.py` turns it into the control panel's
+icon resources at build time.
+
+The Micron XCeed notes come from **Bolle**'s schematic and GAL dumps.
 
 ## License
 
