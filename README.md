@@ -14,7 +14,8 @@ chips healthy?
   - **DayStar probe** - the same read of `$520F 0000` that DayStar's Power Central makes;
   - **Cache capacity** - the cache's size by timing: reads of 1K, 2K, 4K ... 256K blocks, and the
     first block that reads at least 30% slower has overflowed the cache (method suggested by
-    zigzagjoe on 68kMLA). Works on any direct-mapped cache, test window or not;
+    zigzagjoe on 68kMLA, after David Cook's cache-size tests). Works on any direct-mapped cache,
+    test window or not;
   - cache enabled, speed-up, and a read-back through the cache;
 
   plus a **Full Test** of the card's own data and tag SRAM through Apple's test window
@@ -115,6 +116,10 @@ The original icon file is in [`icon/`](icon/); `make_icon.py` turns it into the 
 icon resources at build time.
 
 The Micron XCeed notes come from **Bolle**'s schematic and GAL dumps.
+
+The cache-size sweep follows **David Cook**'s cache-size utility and his tests of the Apple, ATTO,
+DayStar and Micron cards ([68kMLA thread](https://68kmla.org/bb/threads/mac-iici-cache-card-questions.36690/page-3)),
+as suggested by **zigzagjoe**.
 
 ## License
 

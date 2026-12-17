@@ -176,7 +176,8 @@ typedef struct {
     long  ratio100, onUs, offUs;
     short mainOK;
 
-    /* cache size by timing (zigzagjoe's method, 68kMLA 2026-11-29) */
+    /* cache size by timing (zigzagjoe's suggestion, 68kMLA 2026-11-29,
+       after David Cook's cache-size utility and tests) */
     short sizeKB;           /* 0 = not measured, -1 = no step found, else KB */
     short sweepMaxKB;       /* largest block timed */
     short sweepN;           /* blocks timed: 1K, 2K, ... (for the report) */
