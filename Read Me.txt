@@ -1,4 +1,4 @@
-IIci Cache Check 1.1.3
+IIci Cache Check 1.1.4
 ======================
 A control panel for the Macintosh IIci: is there something in the cache slot, is it speeding the Mac up, how big is its cache, and are its memory chips healthy?
 Works with the Apple IIci Cache Card, and recognises accelerators such as the DayStar PowerCache (P31).
@@ -11,7 +11,11 @@ If you are updating and the Finder still shows the old black-and-white icon, reb
 
 LAYOUT: every result is one row - what was checked on the left, the answer on the right - with a
 dot in front of it, and each section has a big light.
-  green = good   red = problem   yellow = unclear   blue = accelerator   white = not tested
+  green = good   red = a confirmed problem   yellow = no cache found, or unclear
+  blue = accelerator   white = not tested, or for information only
+An empty slot is yellow, not red: it is a normal way to run a IIci.
+On a black-and-white or grey screen the lights are shapes instead: solid = good, X = a confirmed
+problem, half-filled = unclear, striped = accelerator, empty = not tested or for information.
 
 VIRTUAL MEMORY
  - With VM on, System 7 runs programs in user mode, where the probes, the cache-switch reading
@@ -19,43 +23,60 @@ VIRTUAL MEMORY
    skips them and says "VM on"; the speed and capacity tests still run. For the full check: Memory
    control panel, Virtual Memory Off, restart.
 
-TWO BUTTONS
- - Advanced / Simple: switches the view. Run Test: runs again what the current view shows.
+BUTTONS
+ - Advanced / Simple: shows more or less. It runs nothing by itself (up to 1.1.3, Advanced also
+   started the chip test).
+ - Run Quick Test (Simple view): runs the Quick Check again. Run All Tests (Advanced view): the
+   Quick Check and then the Full Test, which writes to the card's chips.
  - Copy Report: puts every row and the raw measurements (clock, read times, RBV bits, probe
    answers, the timing of every block in the capacity sweep, the chip-test layout and any failure)
-   on the clipboard as text, ready to paste into a forum post. In Advanced it includes the Full Test.
- - Option-click Run Test in Advanced (the button reads "Test x128" while Option is held): the
+   on the clipboard as text, ready to paste into a forum post. It includes the Full Test
+   once that has been run.
+ - Option-click Run All Tests in Advanced (the button reads "Test x128" while Option is held): the
    chip tests run 128 times, as Apple's MacTest Pro does, to catch intermittent faults.
    Interrupts come back on between passes, so the Mac keeps running; the line beside the light
    counts the passes. Click to stop.
- - Click either big light for a summary: what the light means and which rows are not green.
+ - Click either big light for a summary: what the light means and what was found in
+   the rows that are not green.
  - Click any row (or its dot) for what it checks and what its answer means.
    Every explanation ends with one line for its colour, e.g. "Green: this
    check passed." or "Red: a problem was found."
- - Click the (?) left of the icon at the top right for the version, build date and credits;
-   click More there for the colour key and tips.
+ - The bold name at the top is the card the panel thinks it found ("Likely card: DayStar FastCache 64K"), and
+   the picture at the top right shows it: Apple 32K, DayStar FastCache
+   64K, Micron Xceed 128K, ATTO Cache C1 or DayStar PowerCache. "NO CARD" = nothing answered and
+   no speed-up (a dead card looks the same). "?" = not tested yet, Virtual Memory is on, or the
+   measurements match none of those cards. It is the closest match to the cards tested so far, so a
+   different card that measures the same gets the same picture. No test result depends on it.
+   Copy Report names it on the "Likely card" line.
+ - Wrong card, or "?"? Click the picture and pick yours from the menu. That changes the picture and
+   adds a "User-selected card" line to Copy Report, nothing else: no test result changes, and it goes back
+   to Automatic when the panel is reopened.
+ - Click the (?) at the bottom left for the version, build date and credits; click More there for
+   tips and the colour key.
 
 SIMPLE VIEW (opens first; runs the Quick Check by itself)
  - One light and a verdict, then:
    This Mac: model name and Gestalt machine ID (a IIci is ID 11). On any other
      Mac the panel says "This Mac is not a IIci" and tests nothing.
    Processor: 68030 and its clock (25 MHz = stock IIci; faster = accelerator, blue). Measured
-     with short timed loops between interrupts (1.1 read a 25 MHz IIci as 24).
-   External cache: "Detected, 32 KB" / NOT FOUND / "Answers, no speed-up".
-     "Detected" means the cache made memory at least 1.20x faster - measured; the size comes
-     from the Cache capacity test. NOT FOUND means no probe answered AND there was no speed-up.
+     with short timed loops between interrupts (up to 1.1.3 a 25 MHz IIci could read 24,
+     mostly on System 7.1, whose microsecond clock is uneven).
+   External cache: "Detected, 32 KB" / "Not detected" / "Present, no speed-up".
+     "Detected" means the cache made memory at least 1.20x faster, or the capacity test
+     measured its size. "Present" means hardware answers, with little or no speed-up. "Not
+     detected" means no probe answered, no speed-up and no size.
    Cache enabled: Yes or NO (RBV port B bit 0, read from the hardware).
-   Performance improvement: how much faster memory reads are with the cache on. 1.20x or more = working.
+   Cache speed-up: how much faster memory reads are with the cache on. 1.20x or more = working.
 
-ADVANCED VIEW (window grows downward; runs the Quick Check AND the Full Test by itself)
- - Every Quick Check test on its own row, and the Full Test of the card's chips.
+ADVANCED VIEW (window grows downward; click Run All Tests to run the Full Test)
+ - The details behind the Quick Check, and the Full Test of the card's chips.
  - The Full Test writes into the card's chips and needs Virtual Memory off. If VM is on, it
    says so (yellow) and skips the chips: Memory control panel, Virtual Memory Off, restart.
  - Simple shrinks the window back.
 
 QUICK CHECK - is something there, and is it caching?
 (runs in both views; read-only and safe)
- - Apple test interface: one read each of $5200 0000 and $5280 0000, the data and tag SRAM
+ - Apple test window: one read each of $5200 0000 and $5280 0000, the data and tag SRAM
    windows Apple documents for the IIci Cache Card (IIci Developer Notes ch. 4). Bus-error
    protected, done with the cache off, nothing written. "Data + tag" = both answered, which is
    what Apple's MacTest Pro requires before it calls a card present. "Data only" / "Tag only" =
@@ -71,23 +92,25 @@ QUICK CHECK - is something there, and is it caching?
    A card that doesn't decode either address shows "No response" but can still be found by its
    speed-up; a completely dead card looks like an empty slot.
    Emulators such as MAME never give bus errors, so there both probes always "respond".
- - Cache enabled: turns the cache off and on with Apple's HWPriv calls and shows which bit of the
+ - Cache control: turns the cache off and on with Apple's HWPriv calls and shows which bit of the
    RBV cache-control register follows; if none moves, it reads RBV port B bit 0 (1 = cache card
    disabled, as documented by Apple and used by Linux and NetBSD). If the System lacks the cache
    calls (HWPriv answers -502, DayStar FastCache's own check) it says so. The cache is put back as it was.
- - Speed-up from cache: the same memory reads with the cache on and off. A working cache gives
-   1.20x or more; 1.00x means no effect.
+ - Read time, cache on / cache off: the same memory reads timed both ways, in microseconds, for
+   comparing cards. Cache speed-up (in the rows above) is time off divided by time on: a working
+   cache gives 1.20x or more; 1.00x means no effect. Both rows are green with a real speed-up and
+   white otherwise: they are measurements, not faults.
    Accelerators: when its cache doesn't follow the Mac's cache switch, 1.00x is shown in white -
    not a fault. On the P31, Power Central must be enabled for its cache to run at all (disabled:
    1.00x and no cache seen; enabled: 2.34x).
- - Cache capacity: the cache's size, measured by timing (method suggested by zigzagjoe on 68kMLA,
+ - Measured capacity: the cache's size, measured by timing (method suggested by zigzagjoe on 68kMLA,
    after David Cook's cache-size tests).
    With the cache on it reads blocks of 1K, 2K, 4K ... 256K. A block that fits stays in the cache;
    the first block too big for it reads at least 30% slower than the 1K block, so the size is the
    block before that. Works on any direct-mapped cache, test window or not.
    Measured: Apple card 32 KB, DayStar P31 32 KB. "No cache seen" = no step and no speed-up;
    "Over 256 KB?" = a speed-up but no step up to the largest block tested.
- - Functional verification: writes known numbers and reads them back through the cache, to catch a
+ - Data verification: writes known numbers and reads them back through the cache, to catch a
    cache that returns wrong data. Green only when the cache is working: with no speed-up the reads
    come straight from RAM, so it shows white "Passed (no cache in use)" - nothing was checked.
 
@@ -113,11 +136,11 @@ FULL TEST - are the card's memory chips OK?
    status bits 8-11 (most likely one valid bit per longword). Green "Passed" needs that whole
    layout: data 8192 x 32 at 4-byte steps and tags 2048 at 16-byte steps, both spanning 32 KB, tag
    bits $FFFF8F00. A missing address bit (a hole from bit 15 up) is red. Any other layout passes
-   as yellow "Passed?": another maker's card, or a dead address line (a dead A2 would make the data
+   as yellow "Passed (unknown layout)": another maker's card, or a dead address line (a dead A2 would make the data
    RAM look like 4096 entries at 8-byte steps).
  - Afterwards the cache is flushed, and only switched back on if the flush succeeded; otherwise it
    says "Flush failed, cache left OFF - restart now". This panel then won't turn it back on until
-   you restart (Run Test, reopening the panel or switching views), but another cache control panel
+   you restart (testing again, reopening the panel or switching views), but another cache control panel
    could, so restart straight away.
  - The chip test only checks the chips. It can't show that the cache logic actually caches (the test
    window bypasses the tag compare) - that is what the speed-up and capacity tests are for.
@@ -126,10 +149,27 @@ FULL TEST - are the card's memory chips OK?
 READING THEM TOGETHER
  - Healthy card: both lights green.
  - Fast but a flaky chip: top green, bottom red.
- - Empty slot: top red "No working cache" (no response, no speed-up).
+ - Card present but faulty: top red "Card present but NOT caching" - Apple's test addresses answer, but
+   memory gets no faster. Open Advanced, click Run All Tests and look at the bottom light. Red = a bad chip, and the row
+   shows which. Green = the chips are fine, so suspect the cache logic, the connector or the seating.
+   (1.1.3 and earlier called an Apple card in this state "no response" and skipped the chip test.)
+ - Yellow "Cache found, but switching it has no effect": the capacity test measured a cache, but it
+   is as fast switched off as on. It does cache; the switching is in doubt, not the chips. The chip
+   test is not run, because the cache may still be on.
+ - Card present but "Cache data error": it speeds memory up but returns wrong data. Remove it.
+ - Empty slot: top yellow "No working cache" (no response, no speed-up). A card too dead to answer looks
+   the same, so try reseating it, or another card.
  - DayStar P31: blue Processor line, top green if its cache speeds things up; Full Test not applicable.
 
-TESTED on a real Macintosh IIci, System 7.5.5, VM off (version 1.1.1, 2026-11-30):
+TESTED, version 1.1.4, on a real Macintosh IIci, System 7.5.5, VM off (2026-12-18):
+ - empty slot: "No card detected", yellow, no red lights; 299,239 us with the cache on, 300,167 us
+   off (1.00x), 25 MHz, Full Test not run;
+ - Apple IIci Cache Card: named correctly; 157,653 us on, 299,450 us off (1.90x), 32 KB; Full Test
+   all green for 128 passes (data 8192x32, tag 2048x21);
+ - DayStar PowerCache P31: named correctly, 50 MHz; 88,825 us on, 208,705 us off (2.35x), 32 KB;
+ - black-and-white screen: the lights show as shapes.
+No faulty card was available: the fault messages were checked with simulated results only.
+Earlier versions: version 1.1.1, same Mac, System 7.5.5, VM off (2026-11-30):
  - empty slot: "No working cache" (no response at any probe, 1.00x), 25 MHz, Full Test not run;
  - Apple IIci Cache Card: Data + tag, 1.89x, capacity 32 KB, Full Test all green (data 8192x32,
    tag 2048x21) with Mod-3 up/down and March;
@@ -149,6 +189,6 @@ Reported on 68kMLA (System 7.1, no cache software), version 1.1:
  - DayStar FastCache IIci 64 KB: 1.91x, capacity 64 KB; answers neither probe; no chip-test access.
 Also in MAME (no cache card emulated; MAME never gives bus errors, so there the probes always
 respond, and its RBV cache bit never moves, so the Full Test is not run: "Cache not confirmed off").
-By Greg Campbell. Icon by slomacuser (colour icon, from version 1.1.3). Cache-size sweep after
+By Greg Campbell. Icons by slomacuser (colour icon from version 1.1.3, card pictures from 1.1.4). Cache-size sweep after
 David Cook's tests and zigzagjoe's suggestion on 68kMLA.
-Built with Retro68. Version 1.1.3, 2026-12-16.
+Built with Retro68. Version 1.1.4, 2026-12-18.

@@ -39,59 +39,61 @@ resource 'nrct' (-4064) {
 
 resource 'DITL' (-4064) {
     {
-        /* ---- always visible ---- */
-        /*  1 Run Test           */ {142, 335, 162, 425}, Button { enabled, "Run Test" },
-        /*  2 Advanced / Simple  */ {142, 240, 162, 330}, Button { enabled, "Advanced" },
-        /*  3 title              */ {4, 100, 20, 360}, StaticText { disabled, "IIci Cache Check" },
-        /*  4 big light          */ {24, 100, 48, 124}, UserItem { enabled },
-        /*  5 verdict            */ {28, 132, 46, 388}, StaticText { disabled, "Checking..." },
-        /*  6 this Mac           */ {54, 120, 70, 425}, UserItem { enabled },
-        /*  7 CPU                */ {70, 120, 86, 425}, UserItem { enabled },
-        /*  8 cache card         */ {86, 120, 102, 425}, UserItem { enabled },
-        /*  9 cache switch       */ {102, 120, 118, 425}, UserItem { enabled },
-        /* 10 speed              */ {118, 120, 134, 425}, UserItem { enabled },
-        /* 11 dot                */ {57, 104, 67, 114}, UserItem { enabled },
-        /* 12 dot                */ {73, 104, 83, 114}, UserItem { enabled },
-        /* 13 dot                */ {89, 104, 99, 114}, UserItem { enabled },
-        /* 14 dot                */ {105, 104, 115, 114}, UserItem { enabled },
-        /* 15 dot                */ {121, 104, 131, 114}, UserItem { enabled },
+        /* ---- always visible. Rows are 14 apart so Advanced fits 640x480 ---- */
+        /*  1 Run ... Test(s)      */ {142, 311, 162, 425}, Button { enabled, "Run Quick Test" },
+        /*  2 Advanced / Simple    */ {142, 227, 162, 303}, Button { enabled, "Advanced" },
+        /*  3 caption + card name  */ {4, 100, 37, 386}, UserItem { disabled },
+        /*  4 big light            */ {40, 100, 64, 124}, UserItem { enabled },
+        /*  5 verdict              */ {45, 132, 63, 425}, UserItem { disabled },
+        /*  6 this Mac             */ {66, 120, 80, 425}, UserItem { enabled },
+        /*  7 CPU                  */ {80, 120, 94, 425}, UserItem { enabled },
+        /*  8 cache card           */ {94, 120, 108, 425}, UserItem { enabled },
+        /*  9 cache switch         */ {108, 120, 122, 425}, UserItem { enabled },
+        /* 10 speed-up             */ {122, 120, 136, 425}, UserItem { enabled },
+        /* 11 dot                  */ {68, 104, 78, 114}, UserItem { enabled },
+        /* 12 dot                  */ {82, 104, 92, 114}, UserItem { enabled },
+        /* 13 dot                  */ {96, 104, 106, 114}, UserItem { enabled },
+        /* 14 dot                  */ {110, 104, 120, 114}, UserItem { enabled },
+        /* 15 dot                  */ {124, 104, 134, 114}, UserItem { enabled },
 
         /* ---- advanced (below the simple view's bottom edge) ---- */
-        /* 16 title              */ {178, 100, 194, 425}, StaticText { disabled, "QUICK CHECK: each test" },
-        /* 17 row                */ {196, 120, 212, 425}, UserItem { enabled },
-        /* 18 row                */ {212, 120, 228, 425}, UserItem { enabled },
-        /* 19 row                */ {228, 120, 244, 425}, UserItem { enabled },
-        /* 20 row                */ {244, 120, 260, 425}, UserItem { enabled },
-        /* 21 row                */ {260, 120, 276, 425}, UserItem { enabled },
-        /* 22 dot                */ {199, 104, 209, 114}, UserItem { enabled },
-        /* 23 dot                */ {215, 104, 225, 114}, UserItem { enabled },
-        /* 24 dot                */ {231, 104, 241, 114}, UserItem { enabled },
-        /* 25 dot                */ {247, 104, 257, 114}, UserItem { enabled },
-        /* 26 dot                */ {263, 104, 273, 114}, UserItem { enabled },
-        /* 27 title              */ {302, 100, 318, 425}, StaticText { disabled, "FULL TEST: are the card's memory chips OK?" },
-        /* 28 (unused; was the Full Test button - Advanced runs both) */ {0, 0, 0, 0}, StaticText { disabled, "" },
-        /* 29 Full Test light    */ {324, 100, 348, 124}, UserItem { enabled },
-        /* 30 Full Test verdict  */ {328, 132, 346, 425}, StaticText { disabled, "Waiting..." },
-        /* 31 row                */ {354, 120, 370, 425}, UserItem { enabled },
-        /* 32 row                */ {370, 120, 386, 425}, UserItem { enabled },
-        /* 33 dot                */ {357, 104, 367, 114}, UserItem { enabled },
-        /* 34 dot                */ {373, 104, 383, 114}, UserItem { enabled },
-        /* 35 (unused; was a note line - the window must fit 640x480) */ {0, 0, 0, 0}, StaticText { disabled, "" },
-        /* 36 panel icon         */ {6, 393, 38, 425}, UserItem { disabled },
-        /* 37 "?" (About box)    */ {12, 370, 28, 386}, UserItem { enabled },
-        /* 38 6th Quick Check row */ {276, 120, 292, 425}, UserItem { enabled },
-        /* 39 its dot            */ {279, 104, 289, 114}, UserItem { enabled },
-        /* 40 Copy Report        */ {142, 145, 162, 235}, Button { enabled, "Copy Report" }
+        /* 16 heading (drawn)      */ {175, 100, 191, 425}, UserItem { disabled },
+        /* 17 row                  */ {194, 120, 208, 425}, UserItem { enabled },
+        /* 18 row                  */ {208, 120, 222, 425}, UserItem { enabled },
+        /* 19 row                  */ {222, 120, 236, 425}, UserItem { enabled },
+        /* 20 row                  */ {236, 120, 250, 425}, UserItem { enabled },
+        /* 21 row                  */ {250, 120, 264, 425}, UserItem { enabled },
+        /* 22 dot                  */ {196, 104, 206, 114}, UserItem { enabled },
+        /* 23 dot                  */ {210, 104, 220, 114}, UserItem { enabled },
+        /* 24 dot                  */ {224, 104, 234, 114}, UserItem { enabled },
+        /* 25 dot                  */ {238, 104, 248, 114}, UserItem { enabled },
+        /* 26 dot                  */ {252, 104, 262, 114}, UserItem { enabled },
+        /* 27 heading (drawn)      */ {300, 100, 316, 425}, UserItem { disabled },
+        /* 28 (unused)             */ {0, 0, 0, 0}, StaticText { disabled, "" },
+        /* 29 Full Test light      */ {317, 100, 341, 124}, UserItem { enabled },
+        /* 30 Full Test verdict    */ {322, 132, 340, 425}, UserItem { disabled },
+        /* 31 row                  */ {343, 120, 357, 425}, UserItem { enabled },
+        /* 32 row                  */ {357, 120, 371, 425}, UserItem { enabled },
+        /* 33 dot                  */ {345, 104, 355, 114}, UserItem { enabled },
+        /* 34 dot                  */ {359, 104, 369, 114}, UserItem { enabled },
+        /* 35 hint                 */ {376, 100, 392, 425}, StaticText { disabled, "Click a result for details. Hold Option for extended testing." },
+        /* 36 card picture + menu  */ {4, 393, 36, 425}, UserItem { enabled },
+        /* 37 "?" (About box)      */ {144, 100, 160, 116}, UserItem { enabled },
+        /* 38 6th Quick Check row  */ {264, 120, 278, 425}, UserItem { enabled },
+        /* 39 its dot              */ {266, 104, 276, 114}, UserItem { enabled },
+        /* 40 Copy Report          */ {142, 123, 162, 211}, Button { enabled, "Copy Report" },
+        /* 41 7th Quick Check row  */ {278, 120, 292, 425}, UserItem { enabled },
+        /* 42 its dot              */ {280, 104, 290, 114}, UserItem { enabled }
     }
 };
 
-/* About box: click the "?" left of the icon at the top right. ^0 = version (from 'vers' 1),
-   ^1 = build date. IDs stay in the cdev's own range (-4064..-4033).
-   It opens short (name, version, build date, credits, OK + More). "More" hides itself,
-   shows items 7, 8 and 10, moves OK down and grows the window (see ShowAbout).
-   Short window: 148 high, OK at 116. Tall: 310 high, OK at 278. */
+/* About box: click the "?" at the bottom left. ^0 = version (from 'vers' 1), ^1 = build date.
+   IDs stay in the cdev's own range (-4064..-4033). It opens short (name, version, credits,
+   OK + More). "More" hides itself, shows items 8 to 13, moves OK down and grows the window
+   (see ShowAbout). Short window: 118 high, OK at 88. Tall: 312 high, OK at 282.
+   Text is Geneva 9; the headings and the colour key are drawn by AboutDraw. */
 resource 'DLOG' (-4063) {
-    {0, 0, 148, 340},
+    {0, 0, 118, 340},
     dBoxProc, invisible, noGoAway, 0x0,
     -4063,
     "",
@@ -100,43 +102,44 @@ resource 'DLOG' (-4063) {
 
 resource 'DITL' (-4063) {
     {
-        /* 1 */ {116, 260, 136, 325}, Button { enabled, "OK" },
-        /* 2 */ {14, 16, 46, 48}, Icon { disabled, -4064 },
-        /* 3 */ {12, 64, 30, 310}, StaticText { disabled, "IIci Cache Check" },
-        /* 4 */ {32, 64, 50, 310}, StaticText { disabled, "Version ^0" },
-        /* 5 */ {50, 64, 68, 310}, StaticText { disabled, "Built ^1" },
-        /* 6 */ {68, 64, 86, 330}, StaticText { disabled, "Tests IIci cache cards." },
-        /* 7 */ {112, 16, 144, 330}, StaticText { disabled,
-            "Click a big light for a summary, or any row for what it checks and what its answer means." },
-        /* 8 */ {150, 16, 214, 330}, StaticText { disabled,
-            "Green = good, red = problem, yellow = unclear, blue = accelerator, "
-            "white = not tested or not needed. Advanced runs every test, "
-            "including the chip test (Virtual Memory off)." },
-        /* 9 */ {86, 64, 104, 335}, StaticText { disabled, "By Greg Campbell. Icon by slomacuser." },
-        /* 10: a static text item holds at most 255 characters, so the help is split */
-        /* 10 */ {220, 16, 268, 330}, StaticText { disabled,
-            "Option-click Run Test there (it reads Test x128 while Option is down) "
-            "to repeat it 128 times. Copy Report puts everything on the clipboard." },
-        /* 11 */ {116, 180, 136, 245}, Button { enabled, "More" }
+        /*  1 */ {88, 260, 108, 325}, Button { enabled, "OK" },
+        /*  2 */ {14, 16, 46, 48}, Icon { disabled, -4064 },
+        /*  3 */ {12, 64, 28, 330}, UserItem { disabled },
+        /*  4 */ {31, 64, 43, 330}, StaticText { disabled, "Version ^0, built ^1" },
+        /*  5 */ {45, 64, 57, 330}, StaticText { disabled, "Tests Macintosh IIci cache cards." },
+        /*  6 */ {59, 64, 71, 330}, StaticText { disabled, "By Greg Campbell. Icons by slomacuser." },
+        /*  7 */ {88, 180, 108, 245}, Button { enabled, "More" },
+        /*  8 */ {82, 16, 98, 330}, UserItem { disabled },
+        /*  9: a static text item holds at most 255 characters */
+                 {100, 16, 138, 330}, StaticText { disabled,
+            "Click any result or big light for what it means. Press the card picture to name "
+            "your card yourself. Copy Report puts every result on the clipboard." },
+        /* 10 */ {146, 16, 162, 330}, UserItem { disabled },
+        /* 11 */ {164, 16, 202, 330}, StaticText { disabled,
+            "In Advanced, hold Option: Run All Tests becomes Test x128 and repeats the chip "
+            "tests 128 times, about 3 minutes. Click to stop. Needs Virtual Memory off." },
+        /* 12 */ {210, 16, 226, 330}, UserItem { disabled },
+        /* 13 */ {228, 16, 274, 330}, UserItem { disabled }
     }
 };
 
-/* Row details: click any row. ^0 = the row as shown (up to 2 lines), ^1 = what it checks,
-   ^2 = what the other answers mean (when not green)
-   + a colour summary line, always last. */
-resource 'ALRT' (-4062) {
-    {0, 0, 298, 380},
+/* Help popup (any row, big light or Copy Report). ShowInfo sets the text, places the items
+   and sizes the window to fit; the rectangles here are only starting values. */
+resource 'DLOG' (-4062) {
+    {0, 0, 200, 360},
+    dBoxProc, invisible, noGoAway, 0x0,
     -4062,
-    { OK, visible, silent; OK, visible, silent; OK, visible, silent; OK, visible, silent },
-    centerMainScreen
+    "",
+    noAutoCenter
 };
 
 resource 'DITL' (-4062) {
     {
-        /* 1 */ {266, 300, 286, 365}, Button { enabled, "OK" },
-        /* 2 */ {12, 16, 46, 365}, StaticText { disabled, "^0" },
-        /* 3 */ {54, 16, 134, 365}, StaticText { disabled, "^1" },
-        /* 4 */ {140, 16, 258, 365}, StaticText { disabled, "^2" }
+        /* 1 */ {168, 279, 188, 344}, Button { enabled, "OK" },
+        /* 2 heading       */ {14, 16, 30, 344}, UserItem { disabled },
+        /* 3 what it means */ {38, 16, 74, 344}, StaticText { disabled, "" },
+        /* 4 advice        */ {82, 16, 118, 344}, StaticText { disabled, "" },
+        /* 5 colour line   */ {126, 16, 138, 344}, UserItem { disabled }
     }
 };
 
@@ -164,7 +167,7 @@ resource 'STR ' (-4064) {
 };
 
 resource 'vers' (1) {
-    0x01, 0x13, release, 0x00, verUS,
-    "1.1.3",
-    "1.1.3, tests IIci cache cards"
+    0x01, 0x14, release, 0x00, verUS,
+    "1.1.4",
+    "1.1.4, tests IIci cache cards"
 };
