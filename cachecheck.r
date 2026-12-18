@@ -139,8 +139,15 @@ resource 'DITL' (-4062) {
         /* 2 heading       */ {14, 16, 30, 344}, UserItem { disabled },
         /* 3 what it means */ {38, 16, 74, 344}, StaticText { disabled, "" },
         /* 4 advice        */ {82, 16, 118, 344}, StaticText { disabled, "" },
-        /* 5 colour line   */ {126, 16, 138, 344}, UserItem { disabled }
+        /* 5 colour line   */ {126, 16, 138, 344}, UserItem { disabled },
+        /* 6 capacity graph*/ {0, 0, 0, 0}, UserItem { disabled }
     }
+};
+
+/* An empty colour table makes the popup a colour window, so the graph can
+   use a true light grey. */
+data 'dctb' (-4062) {
+    $"0000 0000 0000 FFFF"
 };
 
 
@@ -167,7 +174,7 @@ resource 'STR ' (-4064) {
 };
 
 resource 'vers' (1) {
-    0x01, 0x14, release, 0x00, verUS,
-    "1.1.4",
-    "1.1.4, tests IIci cache cards"
+    0x01, 0x15, release, 0x00, verUS,
+    "1.1.5",
+    "1.1.5, tests IIci cache cards"
 };

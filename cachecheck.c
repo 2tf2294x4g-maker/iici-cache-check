@@ -186,6 +186,7 @@ typedef struct {
     short sweepMaxKB;       /* largest block timed */
     short sweepN;           /* blocks timed: 1K, 2K, ... (for the report) */
     unsigned long sweepUs[9];   /* best time per block, microseconds */
+    unsigned long sweepOffUs;   /* the same reads with the cache off; 0 = not timed */
 
     /* card RAM test */
     short card;
@@ -668,35 +669,57 @@ static unsigned long BestOf(volatile long *buf)
 #define kSweepMinKB   64          /* smallest buffer worth sweeping */
 #define kStepPct      130         /* >= 30% slower per read = past the cache */
 
-static void SizeSweep(CacheStateH h)
-{
-    Ptr p = 0;
-    Handle th = 0;
-    OSErr err;
-    long maxKB, kb;
-    unsigned long base = 0, t, best;
-    short r, found = 0;
+/* The sweep's memory. It is kept until the cache is off, so the graph's
+   baseline is timed in the very same RAM (bank A shares its time with the
+   built-in video, so another block could read faster or slower). */
+typedef struct { Ptr p; Handle th; long maxKB; } SweepBuf;
 
-    (*h)->sizeKB = 0;
-    (*h)->sweepMaxKB = 0;
-    (*h)->sweepN = 0;
-    for (maxKB = kSweepMaxKB; maxKB >= kSweepMinKB; maxKB >>= 1) {
-        p = NewPtr(maxKB * 1024L);
-        if (p) break;
-        th = TempNewHandle(maxKB * 1024L, &err);    /* System 7 temporary memory */
-        if (th && err == noErr) { HLock(th); p = *th; break; }
-        th = 0;
+static void SweepAlloc(SweepBuf *b)
+{
+    OSErr err;
+    b->p = 0;
+    b->th = 0;
+    for (b->maxKB = kSweepMaxKB; b->maxKB >= kSweepMinKB; b->maxKB >>= 1) {
+        b->p = NewPtr(b->maxKB * 1024L);
+        if (b->p) return;
+        b->th = TempNewHandle(b->maxKB * 1024L, &err);  /* System 7 temporary memory */
+        if (b->th && err == noErr) { HLock(b->th); b->p = *b->th; return; }
+        b->th = 0;
     }
-    if (!p) return;
+}
+
+static void SweepFree(SweepBuf *b)
+{
+    if (b->th) DisposeHandle(b->th);
+    else if (b->p) DisposePtr(b->p);
+    b->p = 0;
+    b->th = 0;
+}
+
+/* Never inlined or cloned: the compiler made a faster copy of the loop for the
+   fixed-size baseline, 3% off the sweep it is compared with. */
+static unsigned long __attribute__((noinline, noclone)) SweepTime(Ptr p, long kb)
+{
+    unsigned long best = 0xFFFFFFFFUL, t;
+    short r;
+    TimeReads((volatile long *)p, kb * 1024L, kb * 1024L / kStride);  /* load it */
+    for (r = 0; r < 2; r++) {
+        t = TimeReads((volatile long *)p, kb * 1024L, kSweepReads);
+        if (t < best) best = t;
+    }
+    return best;
+}
+
+static void SizeSweep(CacheStateH h, SweepBuf *b)
+{
+    long maxKB = b->maxKB, kb;
+    unsigned long base = 0, best;
+    short found = 0;
+
+    if (!b->p) return;
 
     for (kb = 1; kb <= maxKB; kb <<= 1) {
-        long bytes = kb * 1024L;
-        TimeReads((volatile long *)p, bytes, bytes / kStride);     /* load the block */
-        best = 0xFFFFFFFFUL;
-        for (r = 0; r < 2; r++) {
-            t = TimeReads((volatile long *)p, bytes, kSweepReads);
-            if (t < best) best = t;
-        }
+        best = SweepTime(b->p, kb);
         if ((*h)->sweepN < 9) (*h)->sweepUs[(*h)->sweepN++] = best;
         if (kb == 1) {
             base = best;
@@ -707,7 +730,6 @@ static void SizeSweep(CacheStateH h)
     }
     (*h)->sweepMaxKB = (short)maxKB;
     if (!found) (*h)->sizeKB = -1;
-    if (th) DisposeHandle(th); else DisposePtr(p);
 }
 
 static Boolean MainRAMTest(volatile long *buf, long bytes)
@@ -1265,6 +1287,7 @@ static void RunTest(CacheStateH h)
     Ptr buf;
     CursHandle watch;
     unsigned long on, off;
+    SweepBuf sweep;
 
     if (Gestalt(gestaltMachineType, &mach) != noErr) mach = 0;
 #ifdef kFakeMach                /* emulator test builds: pretend to be another Mac */
@@ -1280,6 +1303,9 @@ static void RunTest(CacheStateH h)
     (*h)->onUs = (*h)->offUs = 0;
     (*h)->mainOK = 1;
     (*h)->sizeKB = 0;
+    (*h)->sweepMaxKB = 0;
+    (*h)->sweepN = 0;
+    (*h)->sweepOffUs = 0;
     (*h)->state = kNotTested;
 
     if (mach != gestaltMacIIciType) { Verdict(h); return; }
@@ -1336,10 +1362,13 @@ static void RunTest(CacheStateH h)
     /* time with the cache on, then off, then restore */
     if ((*h)->extWasOn != 1) { ExtCache(kFlushExtCache); ExtCache(kEnableExtCache); }   /* off or unknown */
     on = BestOf((volatile long *)buf);
-    SizeSweep(h);                    /* cache still on */
+    SweepAlloc(&sweep);
+    SizeSweep(h, &sweep);            /* cache still on */
     (*h)->mainOK = MainRAMTest((volatile long *)buf, kSmallBytes);
     ExtCache(kDisableExtCache);
     off = BestOf((volatile long *)buf);
+    if (sweep.p) (*h)->sweepOffUs = SweepTime(sweep.p, kSweepMinKB);    /* baseline */
+    SweepFree(&sweep);
     /* Read-only probe of Apple's data window, with the external cache off
        as in the Full Test, whose first access is this same read. */
     if (!(*h)->userMode) {
@@ -1354,6 +1383,15 @@ static void RunTest(CacheStateH h)
 
     DisposePtr(buf);
     InitCursor();
+#ifdef FAKE_SWEEP                       /* emulator test builds: a card's timings */
+    {
+        static const unsigned long us[9] = { FAKE_SWEEP };
+        short i;
+        for (i = 0; i < 9; i++) (*h)->sweepUs[i] = us[i];
+        (*h)->sweepN = 9; (*h)->sweepMaxKB = 256;
+        (*h)->sizeKB = FAKE_KB; (*h)->sweepOffUs = FAKE_OFF; (*h)->ratio100 = FAKE_RATIO;
+    }
+#endif
     Verdict(h);
 }
 
@@ -2184,6 +2222,24 @@ static void DrawHeading(DialogPtr d, short item, Str255 s, short baseline)
     TextFont(f); TextSize(z); TextFace(st);
 }
 
+/* Help topics of the Quick Check rows (see ShowRowHelp). */
+static const signed char kQuickTopic[kQRows]  = { 5, 6, 3, 4, 4, 7, 8 };
+#define kTopicCapacity 7        /* Measured capacity: its popup has a graph */
+
+/* A tiny line graph after the label just drawn (the pen is at its end):
+   this row opens the capacity graph. */
+static void DrawGraphMark(void)
+{
+    Point p;
+    GetPen(&p);
+    p.h += 6;
+    p.v -= 1;
+    MoveTo(p.h, p.v - 8);     LineTo(p.h, p.v);          /* axes */
+    LineTo(p.h + 14, p.v);
+    MoveTo(p.h + 3, p.v - 6); LineTo(p.h + 7, p.v - 6);  /* fast, then the drop */
+    LineTo(p.h + 10, p.v - 3); LineTo(p.h + 13, p.v - 3);
+}
+
 static void DrawLights(DialogPtr d, short numItems, CacheStateH h)
 {
     GrafPtr savePort;
@@ -2256,6 +2312,7 @@ static void DrawLights(DialogPtr d, short numItems, CacheStateH h)
         for (i = 0; i < kQRows; i++) {
             DotOrBlank(d, numItems, QDotItem(i), qd[i], qt[i]);
             DrawRow(d, numItems, QRowItem(i), qt[i]);
+            if (kQuickTopic[i] == kTopicCapacity && c.sweepN > 1) DrawGraphMark();
         }
         PaintLight(d, numItems, kItemLight2, FullColor(FullVerdict(&c)));
         for (i = 0; i < kFRows; i++) {
@@ -2499,15 +2556,143 @@ static void ShowAbout(void)
 #define kInfoDialog (-4062)
 #define kRowStrings (-4062)
 static const signed char kSimpleTopic[kSRows] = { 0, 1, 2, 3, 4 };
-static const signed char kQuickTopic[kQRows]  = { 5, 6, 3, 4, 4, 7, 8 };
 static const signed char kFullTopic[kFRows]   = { 9, 10 };
 
 /* The help popup. Its height follows its text: a heading, what it means,
    optional advice, and a light with one line saying what its colour means. */
-enum { kInfoOK = 1, kInfoHead, kInfoWhat, kInfoAdvice, kInfoLight };
+enum { kInfoOK = 1, kInfoHead, kInfoWhat, kInfoAdvice, kInfoLight, kInfoGraph };
 #define kNoColour (-1L)
+#define kGraphH   150           /* the capacity graph's height */
 static Str255 gInfoHead;        /* for InfoDraw, while a popup is open */
 static long   gInfoColour;
+static CacheState *gInfoGraph;  /* non-zero: this popup shows the capacity graph */
+
+/* Is the cache-off time a true baseline? Not if the cache ignores the switch
+   or the System can't work it: then it was never off. */
+static Boolean BaselineOK(CacheState *c)
+{
+    return c->sweepOffUs && c->hwSupport && !IgnoresSwitch(c);
+}
+
+/* The capacity sweep as a line: read speed for each block size with the cache
+   on, over a grey area as high as the speed with the cache off. Showing speed
+   with a no-cache level follows David Cook's graphs (68kMLA, 2022-2023). */
+static void DrawGraph(CacheState *c, Rect *box)
+{
+    static const Pattern dots = { { 0x88, 0, 0x22, 0, 0x88, 0, 0x22, 0 } };
+    static const Pattern rule = { { 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88 } };
+    static const short steps[] = { 50, 100, 200, 500, 1000, 2000, 5000, 10000 };
+    Boolean mono = MonoScreen(), baseOK = BaselineOK(c);
+    long v[9], off = 0, top = 0, step = 10000, k;
+    short i, n = c->sweepN, x[9], y, x0 = box->left + 24, x1 = box->right,
+          y0 = box->bottom - 16, y1 = box->top + 18, hgt = y0 - y1;
+    Str255 s;
+    Rect r;
+
+    if (n > 9) n = 9;
+    if (n < 2) return;
+    /* million reads a second, x100 */
+    for (i = 0; i < n; i++) {
+        v[i] = c->sweepUs[i] ? (long)(kSweepReads * 100UL / c->sweepUs[i]) : 0;
+        if (v[i] > top) top = v[i];
+        x[i] = x0 + 16 + (short)((long)(x1 - x0 - 32) * i / (n - 1));
+    }
+    if (baseOK) off = (long)(kSweepReads * 100UL / c->sweepOffUs);
+    if (off > top) top = off;
+    for (i = 0; i < 8; i++)
+        if (top <= steps[i] * 4L) { step = steps[i]; break; }
+    top += top / 10 + 1;                        /* headroom above the line */
+#define GY(val) (y0 - (short)((long)(val) * hgt / top))
+
+    EraseRect(box);
+    PSetC(s, "million reads a second");
+    MoveTo(box->left, box->top + 9);
+    DrawString(s);
+
+    /* rules and their numbers; the grey area covers the lower ones */
+    for (k = 0; k <= top; k += step) {
+        y = GY(k);
+        s[0] = 0;
+        if (step % 100) {                       /* 0.5, 1.5 ... */
+            PCatNum(s, k / 100); PCatC(s, "."); PCatNum(s, (k % 100) / 10);
+        } else PCatNum(s, k / 100);
+        MoveTo(x0 - 5 - StringWidth(s), y + 4);
+        DrawString(s);
+        if (k) {
+            SetRect(&r, x0, y, x1, y + 1);
+            FillRect(&r, &rule);
+        }
+    }
+    if (baseOK) {
+        y = GY(off);
+        SetRect(&r, x0, y, x1, y0);
+        if (mono) FillRect(&r, &dots);
+        else {
+            RGBColor grey = { 0xDDDD, 0xDDDD, 0xDDDD };
+            RGBForeColor(&grey);                /* the popup has a 'dctb' */
+            PaintRect(&r);
+            ForeColor(blackColor);
+        }
+        MoveTo(x0, y); LineTo(x1 - 1, y);
+        if (y0 - y >= 18) {
+            PSetC(s, "cache off");
+            SetRect(&r, x0 + 6, y0 - 15, x0 + 10 + StringWidth(s), y0 - 3);
+            if (mono) EraseRect(&r);            /* keep it readable on the dots */
+            MoveTo(r.left + 2, r.bottom - 3);
+            DrawString(s);
+        }
+    }
+    MoveTo(x0, y1); LineTo(x0, y0); LineTo(x1 - 1, y0);
+
+    for (i = 0; i < n; i++) {
+        s[0] = 0;
+        PCatNum(s, 1L << i); PCatC(s, "K");
+        MoveTo(x[i] - StringWidth(s) / 2, y0 + 12);
+        DrawString(s);
+    }
+
+    /* the line, with a square at every measured size */
+    if (!mono && c->sizeKB > 0) ForeColor(greenColor);
+    PenSize(2, 2);
+    for (i = 0; i < n; i++) {
+        y = GY(v[i]);
+        if (i) LineTo(x[i] - 1, y - 1); else MoveTo(x[i] - 1, y - 1);
+    }
+    PenNormal();
+    for (i = 0; i < n; i++) {
+        y = GY(v[i]);
+        SetRect(&r, x[i] - 3, y - 3, x[i] + 3, y + 3);
+        PaintRect(&r);
+    }
+    ForeColor(blackColor);
+#undef GY
+}
+
+/* What the graph shows, in words that fit this result. */
+static void GraphText(CacheState *c, Str255 s)
+{
+    Boolean baseOK = BaselineOK(c);
+
+    PSetC(s, "The line is read speed with the cache on, for blocks of each size. ");
+    if (c->sizeKB > 0) {
+        short i = 0;
+        while ((1 << i) < c->sizeKB) i++;
+        PCatC(s, "It drops after "); PCatNum(s, c->sizeKB);
+        PCatC(s, "K, the last block that fits. ");
+        if (baseOK) {
+            PCatC(s, "Above the grey is what the cache adds.");
+            if (i + 1 < c->sweepN && c->sweepUs[i + 1] > c->sweepOffUs + c->sweepOffUs / 20)
+                PCatC(s, " Below it, a block too big for the cache reads slower than with the cache off.");
+        }
+    } else {
+        PCatC(s, "It never drops, so no size was found.");
+        if (baseOK && c->ratio100 < kAbsentRatio)
+            PCatC(s, " It stays level with the grey, so nothing is speeding up reads.");
+    }
+    if (!baseOK)
+        PCatC(s, c->hwSupport ? " No grey level: the cache stayed on when switched off."
+                              : " No grey level: this System can't switch the cache off.");
+}
 
 static pascal void InfoDraw(WindowPtr w, short item)
 {
@@ -2515,6 +2700,10 @@ static pascal void InfoDraw(WindowPtr w, short item)
     short type; Handle ih; Rect r, o; Str255 s;
 
     GetDialogItem(d, item, &type, &ih, &r);
+    if (item == kInfoGraph) {
+        if (gInfoGraph) DrawGraph(gInfoGraph, &r);
+        return;
+    }
     if (item == kInfoHead) {
         short f = d->txFont, z = d->txSize;
         TextFont(systemFont); TextSize(12);
@@ -2587,6 +2776,12 @@ static void ShowInfo(Str255 head, Str255 what, Str255 advice, long colour)
         SetRect(&r, left, y, right, y + hgt);
         SetDialogItem(d, k, type, (k == kInfoHead || k == kInfoLight) ? (Handle)InfoDraw : ih, &r);
         if (hgt) y += hgt + 8;
+        if (k == kInfoHead && gInfoGraph) {     /* the graph sits under the heading */
+            GetDialogItem(d, kInfoGraph, &type, &ih, &r);
+            SetRect(&r, left, y, right, y + kGraphH);
+            SetDialogItem(d, kInfoGraph, type, (Handle)InfoDraw, &r);
+            y += kGraphH + 8;
+        }
     }
     y += 4;
     GetDialogItem(d, kInfoOK, &type, &ih, &r);
@@ -2646,7 +2841,13 @@ static void ShowRowHelp(CacheStateH h, short it)
     GetIndString(what, kRowStrings, topic * 2 + 1);
     advice[0] = 0;
     if (dot[row] != greenColor) GetIndString(advice, kRowStrings, topic * 2 + 2);
+    if (topic == kTopicCapacity && c.sweepN > 1) {
+        GraphText(&c, what);                    /* explains the graph instead */
+        advice[0] = 0;
+        gInfoGraph = &c;
+    }
     ShowInfo(head, what, advice, dot[row]);
+    gInfoGraph = 0;
 }
 
 static const char *ColourName(long col)
@@ -2886,6 +3087,13 @@ static void CopyReport(CacheStateH h, DialogPtr d, short numItems)
             if (c.sweepUs[0]) PCatFixed2(s, (long)((c.sweepUs[i] * 100UL + c.sweepUs[0] / 2) / c.sweepUs[0]));
             PCatC(s, "x");
             if (c.sizeKB > 0 && kb == c.sizeKB) PCatC(s, "  <- cache size");
+            RAddP(buf, &n, s); RLine(buf, &n);
+        }
+        if (c.sweepOffUs) {
+            PSetC(s, "   Off  ");
+            PCatNum(s, (long)c.sweepOffUs); PCatC(s, " us  ");
+            if (c.sweepUs[0]) PCatFixed2(s, (long)((c.sweepOffUs * 100UL + c.sweepUs[0] / 2) / c.sweepUs[0]));
+            PCatC(s, "x  (cache off, 64K block)");
             RAddP(buf, &n, s); RLine(buf, &n);
         }
         if (c.sizeKB < 0) {

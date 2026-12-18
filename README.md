@@ -17,7 +17,8 @@ chips healthy?
   - **Measured capacity** - the cache's size by timing: reads of 1K, 2K, 4K ... 256K blocks, and the
     first block that reads at least 30% slower has overflowed the cache (method suggested by
     zigzagjoe on 68kMLA, after David Cook's cache-size tests). Works on any direct-mapped cache,
-    test window or not;
+    test window or not. From 1.1.5, **click this row for a graph** of those timings (see
+    [The capacity graph](#the-capacity-graph));
   - the register bit that controls the cache, the raw read times with the cache on and off, and
     a read-back through the cache;
 
@@ -57,7 +58,37 @@ chips healthy?
 
 Full details of every line and colour are in [`Read Me.txt`](Read%20Me.txt).
 
+## The capacity graph
+
+New in 1.1.5. In the Advanced view, click **Measured capacity** (the row with the small graph symbol):
+
+![Capacity graph of the Apple cache card on a real IIci](screenshots/capacity-graph-apple.png)
+
+*The Apple IIci Cache Card on a real IIci.*
+
+- The **line** is read speed with the cache on, for blocks of 1K to 256K. Each square is a measured size;
+  nothing is measured between them. It drops after the last block that fits in the cache.
+- The **grey area** is the speed with the cache switched off, timed in the same block of memory. Above
+  it is what the cache adds.
+- The line can drop **below** the grey: a block too big for the cache misses every time, and in this
+  test a miss costs more than having the cache off. Both the Apple card and the P31 do this.
+- With no cache, the line stays level with the top of the grey.
+- If the cache can't be switched off, there is no true baseline, so the grey is left out and the text says why.
+
+This is a test that finds the cache's size, not a measure of how fast programs run.
+
 ## Tested
+
+Version 1.1.5 adds the capacity graph, checked on the same IIci (2026-12-18, test version 1.1.5b2; only the version
+number has changed since). Read off the graphs, in million reads a second:
+
+| Slot | Fits in the cache | Cache off (the grey) | Too big for the cache | Drop after |
+|---|---|---|---|---|
+| Empty | - | about 1.75 | about 1.75 | no drop |
+| Apple IIci Cache Card | about 3.2 | about 1.75 | about 1.35 | 32K |
+| DayStar PowerCache P31 (50 MHz) | about 5.7 | about 2.4 | about 2.0 | 32K |
+
+Both cards were also checked on a black-and-white screen, and the Apple card passed the Full Test again.
 
 On a real Macintosh IIci (25 MHz), System 7.5.5, VM off, version 1.1.4 (2026-12-18):
 
@@ -96,7 +127,7 @@ plus status bits 8-11, most likely one valid bit per longword of a 16-byte line.
 
 ## Install
 
-Download `IIci-Cache-Check-1.1.4.bin` (MacBinary) or `IIci-Cache-Check-1.1.4.dsk` (1.4 MB HFS floppy image)
+Download `IIci-Cache-Check-1.1.5.bin` (MacBinary) or `IIci-Cache-Check-1.1.5.dsk` (1.4 MB HFS floppy image)
 from the release, and drop the control panel on the System Folder. No restart needed.
 
 If the Finder still shows the old black-and-white icon after an update, rebuild the desktop
@@ -123,6 +154,12 @@ On a black-and-white screen the lights are shapes:
 
 ![Empty slot, black and white](screenshots/iici-empty-slot-bw.png)
 
+The capacity graph (version 1.1.5): an empty slot, the DayStar P31, and the P31 on a black-and-white screen:
+
+![Capacity graph, empty slot](screenshots/capacity-graph-empty.png)
+![Capacity graph, DayStar P31](screenshots/capacity-graph-p31.png)
+![Capacity graph, black and white](screenshots/capacity-graph-p31-bw.png)
+
 Click a big light for a summary (MAME):
 
 ![Summary popup](screenshots/summary-popup.png)
@@ -143,7 +180,8 @@ The Micron XCeed notes come from **Bolle**'s schematic and GAL dumps.
 
 The cache-size sweep follows **David Cook**'s cache-size utility and his tests of the Apple, ATTO,
 DayStar and Micron cards ([68kMLA thread](https://68kmla.org/bb/threads/mac-iici-cache-card-questions.36690/page-3)),
-as suggested by **zigzagjoe**.
+as suggested by **zigzagjoe**. The capacity graph (1.1.5) follows the graphs David Cook posted in that
+thread: read speed for each block size, next to the speed without a cache.
 
 ## License
 
