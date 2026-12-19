@@ -74,6 +74,7 @@ Full details of every line and colour are in [`Read Me.txt`](Read%20Me.txt).
 |---|---|---|
 | IIci, Apple card | 1.2b4 | 157,415 / 299,404 us, 1.90x, 32 KB, 128 chip-test passes |
 | IIci, DayStar PowerCache P31 | 1.2b3 | 88,868 / 208,904 us, 2.35x, 32 KB, 50 MHz |
+| IIci, empty slot | 1.2b4 | 299,397 / 299,881 us, 1.00x, no card detected |
 | IIfx | 1.2b3 | 32 KB (its built-in cache), 1.86x, 40 MHz |
 | IIsi with an adapter | - | **not tested yet: reports very welcome** |
 
