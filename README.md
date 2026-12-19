@@ -71,7 +71,7 @@ New in 1.1.5. In the Advanced view, click **Measured capacity** (the row with th
 - The **grey area** is the speed with the cache switched off, timed in the same block of memory. Above
   it is what the cache adds.
 - The line can drop **below** the grey: a block too big for the cache misses every time, and in this
-  test a miss costs more than having the cache off. Both the Apple card and the P31 do this.
+  test a miss costs more than having the cache off. The Apple card, the ATTO and the P31 all do this.
 - With no cache, the line stays level with the top of the grey.
 - If the cache can't be switched off, there is no true baseline, so the grey is left out and the text says why.
 
@@ -89,6 +89,15 @@ number has changed since). Read off the graphs, in million reads a second:
 | DayStar PowerCache P31 (50 MHz) | about 5.7 | about 2.4 | about 2.0 | 32K |
 
 Both cards were also checked on a black-and-white screen, and the Apple card passed the Full Test again.
+
+**David Cook** ran 1.1.5 on another IIci with a 64 KB card and posted it on 68kMLA (2026-12-18). The panel
+named the card as the ATTO Cache C1 by itself: 1.90x (164,127 / 312,255 us), 64 KB. The line runs at about
+3 million reads a second up to 64K, then drops to about 1.3, below the cache-off level of about 1.6:
+
+![ATTO Cache C1 in David Cook's IIci](screenshots/iici-atto-c1.png)
+![Capacity graph of the ATTO Cache C1](screenshots/capacity-graph-atto.png)
+
+*Screenshots by David Cook, used with permission.*
 
 On a real Macintosh IIci (25 MHz), System 7.5.5, VM off, version 1.1.4 (2026-12-18):
 
