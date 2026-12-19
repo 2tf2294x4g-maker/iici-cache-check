@@ -30,6 +30,27 @@ resource 'mach' (-4064) {
     0xFFFF, 0x0000
 };
 
+/* A 68000 Mac: shown instead of the panel (see CACHECDEVGATE in cachecheck.c) */
+resource 'ALRT' (-4064) {
+    {60, 81, 170, 431},
+    -4061,
+    {
+        OK, visible, sound1,
+        OK, visible, sound1,
+        OK, visible, sound1,
+        OK, visible, sound1
+    },
+    noAutoCenter
+};
+resource 'DITL' (-4061) {
+    {
+        {80, 280, 100, 338}, Button { enabled, "OK" },
+        {10, 72, 74, 338}, StaticText { disabled,
+            "IIci Cache Check can't run on this Mac. It needs a 68030 processor, "
+            "and this Mac has a 68000. Nothing was tested or changed." }
+    }
+};
+
 /* Control panel area. Left edge 87 is the classic offset; items start past it. */
 resource 'nrct' (-4064) {
     {
@@ -174,7 +195,7 @@ resource 'STR ' (-4064) {
 };
 
 resource 'vers' (1) {
-    0x01, 0x15, release, 0x00, verUS,
-    "1.1.5",
-    "1.1.5, tests IIci cache cards"
+    0x01, 0x16, release, 0x00, verUS,
+    "1.1.6",
+    "1.1.6, tests IIci cache cards"
 };

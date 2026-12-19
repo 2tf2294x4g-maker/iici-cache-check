@@ -79,6 +79,9 @@ This is a test that finds the cache's size, not a measure of how fast programs r
 
 ## Tested
 
+Version 1.1.6 changes only what happens on a 68000 Mac. That was checked on an emulated Macintosh Portable (System
+7.5.5), and an emulated IIci gives the same results as 1.1.5. It hasn't been run on a real Mac.
+
 Version 1.1.5 adds the capacity graph, checked on the same IIci (2026-12-18, test version 1.1.5b2; only the version
 number has changed since). Read off the graphs, in million reads a second:
 
@@ -136,8 +139,13 @@ plus status bits 8-11, most likely one valid bit per longword of a 16-byte line.
 
 ## Install
 
-Download `IIci-Cache-Check-1.1.5.bin` (MacBinary) or `IIci-Cache-Check-1.1.5.dsk` (1.4 MB HFS floppy image)
+Download `IIci-Cache-Check-1.1.6.bin` (MacBinary) or `IIci-Cache-Check-1.1.6.dsk` (1.4 MB HFS floppy image)
 from the release, and drop the control panel on the System Folder. No restart needed.
+
+**68000 Macs (Plus, SE, Classic, Portable, PowerBook 100): don't use 1.1.5 or earlier there.** Those versions crash
+when opened, and if they are in Control Panels their startup icon crashes the Mac at every startup. To recover,
+restart holding Shift (extensions off) and take IIci Cache Check out of Control Panels. From 1.1.6 the panel says it
+needs a 68030 and stops, and the startup icon is skipped. IIci owners don't need to update for this.
 
 If the Finder still shows the old black-and-white icon after an update, rebuild the desktop
 (hold Command-Option at startup).

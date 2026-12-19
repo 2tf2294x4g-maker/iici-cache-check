@@ -1,4 +1,4 @@
-IIci Cache Check 1.1.5
+IIci Cache Check 1.1.6
 ======================
 A control panel for the Macintosh IIci: is there something in the cache slot, is it speeding the Mac up, how big is its cache, and are its memory chips healthy?
 Works with the Apple IIci Cache Card, and recognises accelerators such as the DayStar PowerCache (P31).
@@ -16,6 +16,11 @@ dot in front of it, and each section has a big light.
 An empty slot is yellow, not red: it is a normal way to run a IIci.
 On a black-and-white or grey screen the lights are shapes instead: solid = good, X = a confirmed
 problem, half-filled = unclear, striped = accelerator, empty = not tested or for information.
+
+68000 MACS (Plus, SE, Classic, Portable, PowerBook 100)
+ - The panel needs a 68030. From 1.1.6 it says so on a 68000 Mac and stops.
+ - Versions up to 1.1.5 crash there, at every startup if they are in Control Panels. To recover,
+   restart holding Shift (extensions off) and take IIci Cache Check out of Control Panels.
 
 VIRTUAL MEMORY
  - With VM on, System 7 runs programs in user mode, where the probes, the cache-switch reading

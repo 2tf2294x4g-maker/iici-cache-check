@@ -3148,6 +3148,36 @@ static void CopyReport(CacheStateH h, DialogPtr d, short numItems)
 /* ------------------------------------------------------------------ */
 /* entry point                                                          */
 
+/* The panel's first instructions. Everything else here is 68020/68030 code, so a
+   68000 Mac (Plus, SE, Portable, PowerBook 100...) must never reach it: up to
+   1.1.5 that crashed the Finder. This part is plain 68000 code with no
+   relocation. CPUFlag ($012F, set by the ROM): 0 = 68000, 1 = 68010, 2 = 68020...
+   There, initDev shows alert -4064 and returns cdevGenErr, so the Control Panel
+   goes no further. Stack on entry: return address, cpDialog 4, cdevValue 8,
+   theEvent 12, cPanelID 16, numItems 18, item 20, message 22, result 24. */
+asm(
+"    .text\n"
+"    .even\n"
+"    .globl CACHECDEVGATE\n"
+"CACHECDEVGATE:\n"
+"    cmpi.b  #2,0x012F.w\n"
+"    bcs.s   1f\n"
+"    bra.l   CACHECDEVMAIN\n"                /* 68020 or better */
+"1:  move.l  8(%sp),24(%sp)\n"               /* result = cdevValue */
+"    tst.w   22(%sp)\n"                      /* initDev? */
+"    bne.s   2f\n"
+"    moveq   #-1,%d0\n"                      /* result = cdevGenErr */
+"    move.l  %d0,24(%sp)\n"
+"    subq.w  #2,%sp\n"                       /* StopAlert(-4064, nil) */
+"    move.w  #-4064,-(%sp)\n"
+"    clr.l   -(%sp)\n"
+"    .short  0xA986\n"
+"    addq.w  #2,%sp\n"
+"2:  move.l  (%sp)+,%a0\n"
+"    lea     20(%sp),%sp\n"                  /* pascal: the callee drops the arguments */
+"    jmp     (%a0)\n"
+);
+
 pascal long CacheCdevMain(short message, short item, short numItems,
                           short cPanelID, EventRecord *theEvent,
                           long cdevValue, DialogPtr cpDialog)

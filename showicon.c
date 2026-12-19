@@ -29,6 +29,20 @@ static short Check(short h)
     return (short)(((u << 1) | (u >> 15)) ^ 0x1021);
 }
 
+/* The first instructions, plain 68000 code: the rest needs a 68020 and Color
+   QuickDraw's GetMainDevice, so on a 68000 Mac this does nothing (up to 1.1.5 it
+   crashed those Macs at every startup). CPUFlag ($012F): 0 = 68000, 1 = 68010. */
+asm(
+"    .text\n"
+"    .even\n"
+"    .globl SHOWICONGATE\n"
+"SHOWICONGATE:\n"
+"    cmpi.b  #2,0x012F.w\n"
+"    bcs.s   1f\n"
+"    bra.l   SHOWICONMAIN\n"
+"1:  rts\n"
+);
+
 pascal void ShowIconMain(void)
 {
     /* Our own QuickDraw world (no app is running yet). A5 must point to a

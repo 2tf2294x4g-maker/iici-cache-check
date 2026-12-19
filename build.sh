@@ -12,12 +12,12 @@ mkdir -p build
 python3 make_icon.py build/icon.r > /dev/null
 
 "$BIN/m68k-apple-macos-gcc" -O2 -m68030 -Wall -Wno-array-bounds -ffunction-sections \
-    -Wl,--mac-flat -Wl,-eCACHECDEVMAIN -Wl,-gc-sections \
+    -Wl,--mac-flat -Wl,-eCACHECDEVGATE -Wl,-gc-sections \
     cachecheck.c -o build/cachecheck.flt
 
 # startup icon ('INIT' resource): draws the icon at boot, tests nothing
 "$BIN/m68k-apple-macos-gcc" -O2 -m68030 -Wall -Wno-array-bounds -ffunction-sections \
-    -Wl,--mac-flat -Wl,-eSHOWICONMAIN -Wl,-gc-sections \
+    -Wl,--mac-flat -Wl,-eSHOWICONGATE -Wl,-gc-sections \
     showicon.c -o build/showicon.flt
 
 cd build
