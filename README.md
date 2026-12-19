@@ -58,6 +58,27 @@ chips healthy?
 
 Full details of every line and colour are in [`Read Me.txt`](Read%20Me.txt).
 
+## Version 1.2 (test version)
+
+1.2b4 is a pre-release. The normal download is still 1.1.6.
+
+- **Other 68030 Macs** (IIfx, SE/30, IIx, IIcx...): finds a cache and its size by timing the Mac's own memory. No cache
+  hardware is touched.
+- **IIsi with a IIci cache card in an adapter (experimental):** turns the cache on with Apple's documented System calls,
+  times it on and off, reads the card's addresses to name the card, and puts the cache back as it was. Nothing is
+  written to the card. The IIsi's board doesn't wire the RBV's cache bits to the slot, so the adapter has to act on
+  them; **Bolle** explained on 68kMLA how that adapter does it.
+- The chip test still runs on a IIci only, and its code is unchanged.
+
+| Real Mac | Version | Result |
+|---|---|---|
+| IIci, Apple card | 1.2b4 | 157,415 / 299,404 us, 1.90x, 32 KB, 128 chip-test passes |
+| IIci, DayStar PowerCache P31 | 1.2b3 | 88,868 / 208,904 us, 2.35x, 32 KB, 50 MHz |
+| IIfx | 1.2b3 | 32 KB (its built-in cache), 1.86x, 40 MHz |
+| IIsi with an adapter | - | **not tested yet: reports very welcome** |
+
+1.2b4 changes only wording from 1.2b3.
+
 ## The capacity graph
 
 New in 1.1.5. In the Advanced view, click **Measured capacity** (the row with the small graph symbol):

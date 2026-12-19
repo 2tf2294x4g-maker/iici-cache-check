@@ -92,6 +92,7 @@ enum {
     kNotTested = 0, kWorking, kNotDetected, kInconclusive, kDataError,
     kNotIIci, kNoMemory, kCardMissing, kCardBad, kCardNoSpeed, kAccelerator,
     kSlotNoRAM,
+    kTimingOnly,    /* a 68030 Mac that isn't a IIci: only its own memory was timed */
     kLockedOff      /* cache kept off until restart after a failed flush */
 };
 
@@ -126,6 +127,7 @@ enum {
 #define kAbsentRatio     108      /* <  1.08 : no effect                */
 
 #define gestaltMacIIciType 11
+#define gestaltMacIIsiType 18
 
 /* CPU clock check: a stock IIci is 25 MHz. A faster CPU means an
    accelerator in the cache slot (e.g. DayStar PowerCache), whose cache is
@@ -147,6 +149,14 @@ enum { kSlotUnknown = 0, kSlotResponds, kSlotEmpty };
 #define kCardTag    ((volatile unsigned long *)0x52800000)
 #define kMaxSpan    (1024L * 1024)    /* explore up to 1 MB of each aperture */
 
+/* sizeKB when the sweep gave no size */
+#define kNoStep      (-1)       /* every block read about as fast: no cache seen */
+#define kStepUnclear (-2)       /* slower reads, but no clean step */
+
+/* How far the IIsi's cache on/off test got (siTest) */
+enum { kSiNotRun = 0, kSiVM, kSiNoCalls, kSiNoReg, kSiStaysOff, kSiNoMove,
+       kSiNotBack, kSiOn, kSiDone };
+
 /* HWPriv selectors (IIci Developer Notes, table 4-2) */
 #define kEnableExtCache  4
 #define kDisableExtCache 5
@@ -158,6 +168,7 @@ typedef struct {
     long  machType;
     unsigned char machName[64];   /* from the System's model-name list */
     long  mhz10;            /* measured CPU clock x10 */
+    short stock10;          /* this model's own clock x10, 0 = not known */
     short accel;            /* faster than a stock IIci */
     short is030;            /* Gestalt 'proc' says 68030 */
     short slot;             /* kSlot* : read-only probe of $520F0000 */
@@ -176,13 +187,19 @@ typedef struct {
     short hwSupport;        /* System has HWPriv cache routines (not -502) */
     unsigned char rbvOn, rbvOff;
 
+    /* IIsi only: see StartIIsi */
+    short siTest;           /* kSi* */
+    short siFlush, siOff, siOn;     /* what the three HWPriv calls returned */
+    short siCalls;          /* how many were made: 1 flush, 2 + enable, 3 + disable */
+    unsigned char rbvBefore, rbvAfter;
+
     /* speed + main RAM */
     long  ratio100, onUs, offUs;
     short mainOK;
 
     /* cache size by timing (zigzagjoe's suggestion, 68kMLA 2026-11-29,
        after David Cook's cache-size utility and tests) */
-    short sizeKB;           /* 0 = not measured, -1 = no step found, else KB */
+    short sizeKB;           /* 0 = not measured, kNoStep, kStepUnclear, else KB */
     short sweepMaxKB;       /* largest block timed */
     short sweepN;           /* blocks timed: 1K, 2K, ... (for the report) */
     unsigned long sweepUs[9];   /* best time per block, microseconds */
@@ -198,6 +215,7 @@ typedef struct {
     short cacheLeftOff;     /* flush failed after the chip test: cache kept OFF */
     short offResult;        /* DisableExtCache's D0 before the chip test */
     short offRBV;           /* RBV port B read after it (-1 = not read) */
+    short hintCut;          /* not a IIci: the Option hint was taken off */
     short extended;         /* Option-click Run All Tests: repeat the chip tests */
     short passesDone;       /* chip-test passes completed (1 normally) */
     short failPass;         /* pass that failed (0 = none) */
@@ -210,6 +228,14 @@ typedef struct {
 static void MacLine(CacheState *c, Str255 s, short width);
 static void DrawVerdict(DialogPtr d, short numItems, short item, Str255 s);
 static Boolean IgnoresSwitch(CacheState *c);
+
+/* Timing only: on any other 68030 Mac the panel times reads of its own
+   memory. The probes and the chip test are for the IIci: its addresses mean
+   something else (or nothing) on another Mac. The IIsi also gets a cache
+   on/off test through Apple's documented calls (StartIIsi) and the probes. */
+static Boolean TimingOnly(CacheState *c) { return c->state == kTimingOnly; }
+static Boolean IIsi(CacheState *c)       { return c->machType == gestaltMacIIsiType; }
+static Boolean SiTimed(CacheState *c)    { return TimingOnly(c) && c->siTest == kSiDone; }
 
 /* ------------------------------------------------------------------ */
 /* low-level helpers                                                    */
@@ -347,13 +373,20 @@ static void LockCacheOff(void)
     if (f) *f = 1;
 }
 
-static short ExtCacheResult(short selector)
+static short __attribute__((noinline)) ExtCacheRaw(short selector)
 {
     register long d0 asm("d0") = selector;
     register long a0 asm("a0") = 0;
-    if (selector == 4 /* EnableExtCache */ && CacheLocked()) return -1;
     asm volatile(".short 0xA198" : "+d"(d0), "+a"(a0) : : "d1", "d2", "a1", "cc", "memory");
     return (short)d0;
+}
+
+/* The lock check must come before D0 is loaded: it is a function call, and
+   overwrites D0 (EnableExtCache then went out with a wrong selector). */
+static short ExtCacheResult(short selector)
+{
+    if (selector == 4 /* EnableExtCache */ && CacheLocked()) return -1;
+    return ExtCacheRaw(selector);
 }
 
 static void ExtCache(short selector)
@@ -665,9 +698,13 @@ static unsigned long BestOf(volatile long *buf)
    direct-mapped cache never collides with itself, so no alignment is needed.
    The 68030's own data cache is 256 bytes, below the smallest block. */
 #define kSweepReads   (128L * 1024)
+#ifndef kSweepMaxKB               /* overridable for emulator test builds */
 #define kSweepMaxKB   256
+#endif
 #define kSweepMinKB   64          /* smallest buffer worth sweeping */
 #define kStepPct      130         /* >= 30% slower per read = past the cache */
+#define kFlatPct      115         /* every block within 15% of 1K = no step at all */
+#define kSweepRuns    3
 
 /* The sweep's memory. It is kept until the cache is off, so the graph's
    baseline is timed in the very same RAM (bank A shares its time with the
@@ -703,33 +740,55 @@ static unsigned long __attribute__((noinline, noclone)) SweepTime(Ptr p, long kb
     unsigned long best = 0xFFFFFFFFUL, t;
     short r;
     TimeReads((volatile long *)p, kb * 1024L, kb * 1024L / kStride);  /* load it */
-    for (r = 0; r < 2; r++) {
+    for (r = 0; r < kSweepRuns; r++) {
         t = TimeReads((volatile long *)p, kb * 1024L, kSweepReads);
         if (t < best) best = t;
     }
     return best;
 }
 
+/* Read the size off the block times. The last block that fits comes just before
+   the first slow one, and every bigger block must be slow too: a lone slow
+   block is a disturbed measurement, not a cache's edge. Reads somewhat slower
+   but never 30% slower are no clean step either. */
+static short FindSize(const unsigned long *us, short n)
+{
+    short i, step = 0;
+    Boolean flat = true;
+
+    for (i = 1; i < n; i++) {
+        Boolean slow = us[i] * 100UL >= us[0] * (unsigned long)kStepPct;
+        if (us[i] * 100UL > us[0] * (unsigned long)kFlatPct) flat = false;
+        if (slow && !step) step = i;
+        if (!slow && step) return kStepUnclear;
+    }
+    if (step) return (short)(1 << (step - 1));
+    return flat ? kNoStep : kStepUnclear;
+}
+
+/* Interrupts only ever make a run slower, so each block keeps its best time.
+   If the result is unclear, or rests on the biggest block alone (nothing
+   bigger to confirm it), every block is timed once more. */
 static void SizeSweep(CacheStateH h, SweepBuf *b)
 {
-    long maxKB = b->maxKB, kb;
-    unsigned long base = 0, best;
-    short found = 0;
+    unsigned long us[9], t;
+    short n = 0, i, round, size = 0;
 
     if (!b->p) return;
+    while (n < 9 && (1L << n) <= b->maxKB) n++;
 
-    for (kb = 1; kb <= maxKB; kb <<= 1) {
-        best = SweepTime(b->p, kb);
-        if ((*h)->sweepN < 9) (*h)->sweepUs[(*h)->sweepN++] = best;
-        if (kb == 1) {
-            base = best;
-        } else if (!found && best * 100UL > base * (unsigned long)kStepPct) {
-            (*h)->sizeKB = (short)(kb / 2);          /* the last block that fit */
-            found = 1;          /* keep timing the rest, for the report */
+    for (round = 0; round < 2; round++) {
+        for (i = 0; i < n; i++) {
+            t = SweepTime(b->p, 1L << i);
+            if (!round || t < us[i]) us[i] = t;
         }
+        size = FindSize(us, n);
+        if (size != kStepUnclear && size != (short)(1 << (n - 2))) break;
     }
-    (*h)->sweepMaxKB = (short)maxKB;
-    if (!found) (*h)->sizeKB = -1;
+    for (i = 0; i < n; i++) (*h)->sweepUs[i] = us[i];
+    (*h)->sweepN = n;
+    (*h)->sweepMaxKB = (short)b->maxKB;
+    (*h)->sizeKB = size;
 }
 
 static Boolean MainRAMTest(volatile long *buf, long bytes)
@@ -1172,7 +1231,12 @@ static Boolean CardFaulty(CacheState *c)
 static void Verdict(CacheStateH h)
 {
     CacheState *c = *h;
-    if (c->machType != gestaltMacIIciType) { c->state = kNotIIci; return; }
+    if (c->machType != gestaltMacIIciType) {
+        /* sweepN is only set there if the timing ran */
+        if (c->sweepN)                  c->state = kTimingOnly;
+        else if (c->state != kNoMemory) c->state = kNotIIci;
+        return;
+    }
     if (c->state == kNoMemory || c->state == kLockedOff) return;
     if (!c->is030) { c->state = kAccelerator; return; }
     if (!c->mainOK) { c->state = kDataError; return; }
@@ -1199,6 +1263,7 @@ enum {
 static short FullVerdict(CacheState *c)
 {
     if (c->cardPending) return kFullRunning;
+    if (TimingOnly(c)) return kFullNotRun;      /* a IIsi's probes don't count here */
     if (c->cacheLeftOff) return kFullLeftOff;
     if (c->state != kNotTested && c->machType == gestaltMacIIciType &&
         (c->accel || !c->is030))       return kFullUnavailable;
@@ -1233,27 +1298,51 @@ static short FullVerdict(CacheState *c)
 
 /* Model names by Gestalt machine ID (Apple's Gestalt.h). System 7.5's own
    list ('STR#' -16395) only holds family names such as "Macintosh", so
-   that is used only for IDs missing here. */
-static const struct { unsigned char id; const char *name; } kModels[] = {
-    {1, "Macintosh 128K/512K"}, {2, "Macintosh XL"}, {3, "Macintosh 512Ke"},
-    {4, "Macintosh Plus"}, {5, "Macintosh SE"}, {6, "Macintosh II"},
-    {7, "Macintosh IIx"}, {8, "Macintosh IIcx"}, {9, "Macintosh SE/30"},
-    {10, "Macintosh Portable"}, {11, "Macintosh IIci"}, {13, "Macintosh IIfx"},
-    {17, "Macintosh Classic"}, {18, "Macintosh IIsi"}, {19, "Macintosh LC"},
-    {20, "Macintosh Quadra 900"}, {21, "PowerBook 170"},
-    {22, "Macintosh Quadra 700"}, {23, "Macintosh Classic II"},
-    {24, "PowerBook 100"}, {25, "PowerBook 140"}, {26, "Macintosh Quadra 950"},
-    {27, "Macintosh LC III"}, {29, "PowerBook Duo 210"},
-    {30, "Macintosh Centris 650"}, {32, "PowerBook Duo 230"},
-    {33, "PowerBook 180"}, {34, "PowerBook 160"}, {35, "Macintosh Quadra 800"},
-    {36, "Macintosh Quadra 650"}, {37, "Macintosh LC II"},
-    {38, "PowerBook Duo 250"}, {44, "Macintosh IIvi"}, {48, "Macintosh IIvx"},
-    {49, "Macintosh Color Classic"}, {52, "Macintosh Centris 610"},
-    {53, "Macintosh Quadra 610"}, {60, "Macintosh Centris 660AV"},
-    {0, 0}
+   that is used only for IDs missing here. The number is the CPU clock x10 the
+   model was sold with, for 68020 and 68030 Macs; 0 = not needed. */
+static const struct { unsigned char id; short mhz10; const char *name; } kModels[] = {
+    {1, 0, "Macintosh 128K/512K"}, {2, 0, "Macintosh XL"}, {3, 0, "Macintosh 512Ke"},
+    {4, 0, "Macintosh Plus"}, {5, 0, "Macintosh SE"}, {6, 157, "Macintosh II"},
+    {7, 157, "Macintosh IIx"}, {8, 157, "Macintosh IIcx"}, {9, 157, "Macintosh SE/30"},
+    {10, 0, "Macintosh Portable"}, {11, 250, "Macintosh IIci"}, {13, 400, "Macintosh IIfx"},
+    {17, 0, "Macintosh Classic"}, {18, 200, "Macintosh IIsi"}, {19, 157, "Macintosh LC"},
+    {20, 0, "Macintosh Quadra 900"}, {21, 250, "PowerBook 170"},
+    {22, 0, "Macintosh Quadra 700"}, {23, 157, "Macintosh Classic II"},
+    {24, 0, "PowerBook 100"}, {25, 157, "PowerBook 140"}, {26, 0, "Macintosh Quadra 950"},
+    {27, 250, "Macintosh LC III"}, {29, 250, "PowerBook Duo 210"},
+    {30, 0, "Macintosh Centris 650"}, {32, 330, "PowerBook Duo 230"},
+    {33, 330, "PowerBook 180"}, {34, 250, "PowerBook 160"}, {35, 0, "Macintosh Quadra 800"},
+    {36, 0, "Macintosh Quadra 650"}, {37, 157, "Macintosh LC II"},
+    {38, 330, "PowerBook Duo 250"}, {44, 157, "Macintosh IIvi"}, {48, 313, "Macintosh IIvx"},
+    {49, 157, "Macintosh Color Classic"}, {52, 0, "Macintosh Centris 610"},
+    {53, 0, "Macintosh Quadra 610"}, {60, 0, "Macintosh Centris 660AV"},
+    {0, 0, 0}
 };
 
 #define kMachineNameStrID (-16395)
+static short StockMHz10(long id)
+{
+    short i;
+    for (i = 0; kModels[i].id; i++)
+        if (kModels[i].id == id) return kModels[i].mhz10;
+    return 0;
+}
+
+/* 15% over what the model was sold with: an accelerator or a faster clock
+   crystal. Timing can't say which. */
+static Boolean AboveStock(CacheState *c)
+{
+    return c->stock10 && c->mhz10 * 100L > c->stock10 * 115L;
+}
+
+/* A stock IIfx has a 32 KB cache on its logic board. Timing can't tell it from a
+   card, so only say so when the size matches and the CPU runs at its own speed. */
+#define kMacIIfx 13                     /* Gestalt machine type, not in Retro68's headers */
+static Boolean BuiltInCache(CacheState *c)
+{
+    return c->machType == kMacIIfx && c->sizeKB == 32 && !AboveStock(c);
+}
+
 static void MachineName(long id, unsigned char *out)
 {
     short i;
@@ -1281,6 +1370,156 @@ static void MachineName(long id, unsigned char *out)
     }
 }
 
+/* IIsi: time the cache on and off, and look for the card (read only).
+   Apple's technote HW 06 says the IIsi supports external cache cards through the
+   same HWPriv calls as the IIci, and it has the same RBV at the same address
+   (Linux, NetBSD). But RBV bits 0 and 3, which drive CENABLE and CFLUSH on the
+   IIci, go nowhere on the IIsi's board (Macintosh Hardware Overview, Feb 1991,
+   table 13.2). The adapter makes those signals by watching writes to the RBV, as
+   Apple suggests (Bolle, 68kMLA, 2026-12-19). It drops CENABLE at reset, so the
+   cache is off until something writes bit 0 low, whatever the RBV itself reads.
+   So the cache is switched on first, and afterwards put back as bit 0 read.
+   The card decodes $52xxxxxx itself, as in a IIci. Nothing is written to it. */
+
+/* RBV port B. The emulator's bit 0 never moves: test builds can fake it. */
+static Boolean SiRead(unsigned char *v, short fakeOff)
+{
+    if (ReadRBV(v) < 0) return false;
+#ifdef FAKE_SI
+    *v = (*v & 0xFE) | (fakeOff ? 1 : 0);
+#else
+    (void)fakeOff;
+#endif
+    return true;
+}
+#ifndef FAKE_SI_OFF
+#define FAKE_SI_OFF 0                   /* 1 = the cache was off before the test */
+#endif
+
+/* Before the timing: switch the cache on. siTest = kSiOn if bit 0 confirms it. */
+static void StartIIsi(CacheStateH h)
+{
+    long vm = 0;
+    unsigned char v = 0;
+
+    (*h)->extWasOn = (*h)->rbvBit = -1;
+    (*h)->hwSupport = 1;
+    (*h)->rbvRead = 0;
+    (*h)->slot = (*h)->dataSlot = (*h)->tagSlot = kSlotUnknown;
+
+    (*h)->userMode = !(Gestalt(gestaltVMAttr, &vm) == noErr && !(vm & 1));
+    if ((*h)->userMode) { (*h)->siTest = kSiVM; return; }   /* can't read the RBV */
+
+    if (!SiRead(&v, FAKE_SI_OFF)) { (*h)->siTest = kSiNoReg; return; }
+    (*h)->rbvRead = 1;
+    (*h)->rbvBefore = (*h)->rbvAfter = (*h)->rbvOff = (*h)->rbvOn = v;
+
+    (*h)->siTest = kSiNoCalls;
+    if (GetOSTrapAddress(0xA198) == GetToolTrapAddress(0xA89F)) return;
+    (*h)->siFlush = ExtCacheResult(kFlushExtCache);
+    (*h)->siCalls = 1;
+    if ((*h)->siFlush != 0) { (*h)->hwSupport = 0; return; }
+    (*h)->extWasOn = (v & 1) ? 0 : 1;
+
+    (*h)->siOn = ExtCacheResult(kEnableExtCache);
+    (*h)->siCalls = 2;
+    SiRead(&v, 0);
+    (*h)->rbvOn = v;
+    if (v & 1) {                        /* it was off, and stays off */
+        ExtCacheResult(kDisableExtCache);
+        (*h)->siTest = kSiStaysOff;
+        return;
+    }
+    (*h)->siTest = kSiOn;
+}
+
+/* After the timing with the cache on: off, time again, probe, put it back. */
+static void FinishIIsi(CacheStateH h, SweepBuf *b)
+{
+    unsigned char v = 0;
+    unsigned long on, off = 0;
+    Boolean moved;
+
+    if ((*h)->siTest != kSiOn) return;
+    on = BestOf((volatile long *)b->p);
+    (*h)->siOff = ExtCacheResult(kDisableExtCache);
+    (*h)->siCalls = 3;
+    SiRead(&v, 1);
+    (*h)->rbvOff = v;
+    moved = v & 1;
+    if (moved) {
+        off = BestOf((volatile long *)b->p);
+        (*h)->sweepOffUs = SweepTime(b->p, kSweepMinKB);    /* the graph's baseline */
+        /* the same guarded reads as on the IIci, with the cache off */
+        (*h)->slot     = Run52(SlotProbeFn, 0) < 0 ? kSlotEmpty : kSlotResponds;
+        (*h)->dataSlot = Run52(DataProbeFn, 0) < 0 ? kSlotEmpty : kSlotResponds;
+        (*h)->tagSlot  = Run52(TagProbeFn, 0)  < 0 ? kSlotEmpty : kSlotResponds;
+#ifdef FAKE_SILENT                      /* emulator test builds: an empty adapter */
+        (*h)->slot = (*h)->dataSlot = (*h)->tagSlot = kSlotEmpty;
+#endif
+    }
+    if ((*h)->extWasOn || !moved) {
+        ExtCacheResult(kFlushExtCache);
+        ExtCacheResult(kEnableExtCache);
+        SiRead(&v, 0);
+        if (v & 1) {
+            (*h)->rbvAfter = v;
+            (*h)->siTest = kSiNotBack;
+            (*h)->sweepOffUs = 0;
+            return;
+        }
+    }
+    (*h)->rbvAfter = v;
+    if (!moved) { (*h)->siTest = kSiNoMove; return; }
+    (*h)->rbvBit = 0;
+    (*h)->onUs = (long)on;
+    (*h)->offUs = (long)off;
+    (*h)->ratio100 = on ? (long)((off * 100UL + on / 2) / on) : 0;
+    (*h)->siTest = kSiDone;
+}
+
+/* Not a IIci: the CPU clock, the capacity sweep and the read-back test, all in
+   our own memory. No privileged instruction, no hardware address and no cache
+   switching (but for the IIsi: StartIIsi), so it is safe on any 68030 Mac,
+   with Virtual Memory on or off.
+   Not for the 68040: its own 4K data cache would look like the cache sought. */
+static void TimeOtherMac(CacheStateH h)
+{
+    long proc = 0;
+    CursHandle watch;
+    SweepBuf sweep;
+
+    (*h)->accel = 0;                /* that word is for the IIci's cache slot */
+    (*h)->mhz10 = 0;
+    (*h)->is030 = (Gestalt(gestaltProcessorType, &proc) == noErr && proc == 4);
+    if (!(*h)->is030) return;
+    SweepAlloc(&sweep);
+    if (!sweep.p) { (*h)->state = kNoMemory; return; }
+    watch = GetCursor(watchCursor);
+    if (watch) SetCursor(*watch);
+    (*h)->mhz10 = MeasureMHz10();
+#ifdef FAKE_MHZ10                       /* emulator test builds */
+    (*h)->mhz10 = FAKE_MHZ10;
+#endif
+    if (IIsi(*h)) StartIIsi(h);             /* cache on */
+    SizeSweep(h, &sweep);
+    (*h)->mainOK = MainRAMTest((volatile long *)sweep.p, kSmallBytes);
+    if (IIsi(*h)) FinishIIsi(h, &sweep);
+    SweepFree(&sweep);
+#ifdef FAKE_SWEEP                       /* emulator test builds: a cache's timings */
+    {
+        static const unsigned long us[9] = { FAKE_SWEEP };
+        short i;
+        for (i = 0; i < 9; i++) (*h)->sweepUs[i] = us[i];
+        (*h)->sweepN = 9; (*h)->sweepMaxKB = 256; (*h)->sizeKB = FindSize(us, 9);
+#ifdef FAKE_RATIO
+        if ((*h)->siTest == kSiDone) { (*h)->ratio100 = FAKE_RATIO; (*h)->sweepOffUs = FAKE_OFF; }
+#endif
+    }
+#endif
+    InitCursor();
+}
+
 static void RunTest(CacheStateH h)
 {
     long mach = 0;
@@ -1294,6 +1533,7 @@ static void RunTest(CacheStateH h)
     mach = kFakeMach;
 #endif
     (*h)->machType = mach;
+    (*h)->stock10 = StockMHz10(mach);
     {
         unsigned char name[64];
         MachineName(mach, name);
@@ -1307,8 +1547,10 @@ static void RunTest(CacheStateH h)
     (*h)->sweepN = 0;
     (*h)->sweepOffUs = 0;
     (*h)->state = kNotTested;
+    (*h)->siTest = kSiNotRun;
+    (*h)->siFlush = (*h)->siOff = (*h)->siOn = (*h)->siCalls = 0;
 
-    if (mach != gestaltMacIIciType) { Verdict(h); return; }
+    if (mach != gestaltMacIIciType) { TimeOtherMac(h); Verdict(h); return; }
 
     /* CPU: a 68040 can only be an accelerator, and must not run the
        68030-only code below (PMOVE, CACR bits). */
@@ -1389,7 +1631,10 @@ static void RunTest(CacheStateH h)
         short i;
         for (i = 0; i < 9; i++) (*h)->sweepUs[i] = us[i];
         (*h)->sweepN = 9; (*h)->sweepMaxKB = 256;
-        (*h)->sizeKB = FAKE_KB; (*h)->sweepOffUs = FAKE_OFF; (*h)->ratio100 = FAKE_RATIO;
+        (*h)->sizeKB = FindSize(us, 9);
+#ifdef FAKE_RATIO
+        (*h)->sweepOffUs = FAKE_OFF; (*h)->ratio100 = FAKE_RATIO;
+#endif
     }
 #endif
     Verdict(h);
@@ -1429,11 +1674,15 @@ static short CardIcon(CacheState *c)
     Boolean data = c->dataSlot == kSlotResponds, noData = c->dataSlot == kSlotEmpty;
     Boolean star = c->slot == kSlotResponds,     noStar = c->slot == kSlotEmpty;
 
-    if (c->state == kNotIIci) return kIconApple;       /* nothing tested: own icon */
+    /* a IIsi's 20 MHz is often raised to 25, so only a IIci-style fast CPU counts */
+    Boolean accel = c->accel || !c->is030 || (SiTimed(c) && c->mhz10 >= kAccelMHz10);
 
-    if (c->accel || !c->is030) {
+    if (c->state == kNotIIci || (TimingOnly(c) && !SiTimed(c)))
+        return kIconApple;              /* no slot: own icon */
+
+    if (accel) {
         /* With Power Central's cache off the P31 shows no size at all (-1). */
-        if (c->is030 && data && star && (c->sizeKB == 32 || c->sizeKB == -1))
+        if (c->is030 && data && star && (c->sizeKB == 32 || c->sizeKB == kNoStep))
             return kIconPowerCache;
         return kIconUnknown;
     }
@@ -1493,6 +1742,15 @@ static void CardTitle(CacheState *c, Str255 cap, Str255 s)
     if (c->state == kNotTested || c->state == kNotIIci) {
         PSetC(cap, "Macintosh IIci");
         PSetC(s, "IIci Cache Check");
+    } else if (SiTimed(c)) {
+        PSetC(cap, icon == kIconUnknown || icon == kIconNoCard
+                   ? "IIsi (experimental):" : "IIsi (experimental), likely card:");
+        PSetC(s, icon == kIconNoCard ? "No card detected"
+                 : icon == kIconUnknown ? "Card not identified" : CardIconName(icon));
+    } else if (TimingOnly(c)) {
+        PSetC(cap, IIsi(c) ? "Not a IIci: experimental IIsi test" : "Not a IIci: memory timing only");
+        if (c->machName[0]) BlockMove(c->machName, s, c->machName[0] + 1);
+        else PSetC(s, "Unknown model");
     } else if (c->pick) {
         PSetC(cap, "Selected card:");
         PSetC(s, PickName(c->pick));
@@ -1516,7 +1774,7 @@ static void CardMenu(DialogPtr d, short numItems, CacheStateH h)
     Str255 s;
     long choice;
 
-    if ((*h)->state == kNotIIci) return;            /* no cache slot to name */
+    if ((*h)->state == kNotIIci || TimingOnly(*h)) return;  /* no cache slot to name */
     m = NewMenu(kCardMenuID, (ConstStringPtr)"\p");
     if (!m) return;
 
@@ -1675,6 +1933,28 @@ static void PCatMicros(Str255 s, long us)
     PCatC(s, " \xB5s");
 }
 
+/* How the IIsi's cache on/off test went, as a row value. */
+static void SiText(CacheState *c, Str255 s)
+{
+    switch (c->siTest) {
+        case kSiVM:       PCatC(s, "Skipped (VM on)"); break;
+        case kSiNoCalls:  PCatC(s, "No System support"); break;
+        case kSiNoReg:    PCatC(s, "Register not readable"); break;
+        case kSiStaysOff: PCatC(s, "Won't switch on"); break;
+        case kSiNoMove:   PCatC(s, "Bit 0 did not move"); break;
+        case kSiNotBack:  PCatC(s, "Still off: restart"); break;
+        case kSiDone:     PCatC(s, "RBV bit 0"); break;
+        default:          PCatC(s, "Not checked"); break;
+    }
+}
+
+static long SiColor(CacheState *c)
+{
+    return c->siTest == kSiDone    ? greenColor
+         : c->siTest == kSiNotBack ? redColor
+         : c->siTest == kSiVM || c->siTest == kSiNotRun ? whiteColor : yellowColor;
+}
+
 /* Rows are "Label\tValue": the label is drawn at the left, the value
    right-aligned (DrawRow). A row with no tab is one plain line. */
 static void QuickRows(CacheState *c, Str255 txt[kQRows], long dot[kQRows])
@@ -1686,7 +1966,7 @@ static void QuickRows(CacheState *c, Str255 txt[kQRows], long dot[kQRows])
 
     for (i = 0; i < kQRows; i++) { txt[i][0] = 0; dot[i] = whiteColor; }
     if (!tested) { PSetC(txt[0], "Probes, switch, read times, capacity, data"); return; }
-    if (!ci) { MacLine(c, txt[0], 180); return; }
+    if (!ci && !TimingOnly(c)) { MacLine(c, txt[0], 180); return; }
 
     if (c->state == kLockedOff) {
         PSetC(txt[0], "A chip test's flush failed: this panel");
@@ -1747,7 +2027,24 @@ static void QuickRows(CacheState *c, Str255 txt[kQRows], long dot[kQRows])
        speed-up; otherwise just numbers, never a fault (white). */
     PSetC(txt[3], "Read time, cache on\t");
     PSetC(txt[4], "Read time, cache off\t");
-    if (SpeedMeasured(c)) {
+    if (TimingOnly(c)) {
+        static const char *const lab[5] = { "Apple test window", "DayStar probe",
+            "Cache control", "Read time, cache on", "Read time, cache off" };
+        for (i = SiTimed(c) ? 2 : 0; i < 5; i++) {      /* IIsi: 0 and 1 were probed */
+            PSetC(txt[i], lab[i]);
+            PCatC(txt[i], "\t");
+            if (i == 2 && IIsi(c)) {
+                SiText(c, txt[i]);
+                dot[i] = SiColor(c);
+            } else if (i > 2 && SiTimed(c)) {
+                PCatMicros(txt[i], i == 3 ? c->onUs : c->offUs);
+                dot[i] = helps ? greenColor : whiteColor;
+            } else {
+                PCatC(txt[i], !IIsi(c) ? "Not run (IIci only)" : i > 2 ? "Not measured" : "Not checked");
+                dot[i] = whiteColor;
+            }
+        }
+    } else if (SpeedMeasured(c)) {
         PCatMicros(txt[3], c->onUs);
         PCatMicros(txt[4], c->offUs);
         dot[3] = dot[4] = helps ? greenColor : whiteColor;
@@ -1762,6 +2059,9 @@ static void QuickRows(CacheState *c, Str255 txt[kQRows], long dot[kQRows])
         PCatNum(txt[5], c->sizeKB);
         PCatC(txt[5], " KB");
         dot[5] = greenColor;
+    } else if (c->sizeKB == kStepUnclear) {
+        PCatC(txt[5], "Unclear: run again");
+        dot[5] = yellowColor;
     } else if (c->sizeKB < 0 && helps) {
         PCatC(txt[5], "Over ");
         PCatNum(txt[5], c->sweepMaxKB);
@@ -1927,6 +2227,11 @@ static long QuickColor(CacheState *c)
 {
     switch (c->state) {
         case kWorking:      return greenColor;
+        case kTimingOnly:
+            if (!c->mainOK || c->siTest == kSiNotBack) return redColor;
+            if (SiTimed(c) && c->ratio100 >= kWorkingRatio) return greenColor;
+            return c->sizeKB > 0 ? greenColor
+                 : c->sizeKB == kStepUnclear ? yellowColor : whiteColor;
         case kDataError:
         case kLockedOff:    return redColor;
         case kNotDetected:
@@ -2018,6 +2323,14 @@ static void QuickVerdictText(CacheState *c, Str255 s)
                      ? "Memory data error, no cache in use" : "Cache data error");
             break;
         case kNotIIci:      PSetC(s, "This Mac is not a IIci"); break;
+        case kTimingOnly:
+            if (!c->mainOK)         PSetC(s, "Memory data error");
+            else if (c->siTest == kSiNotBack) PSetC(s, "Cache didn't switch back on: restart");
+            else if (SiTimed(c) && c->ratio100 >= kWorkingRatio) PSetC(s, "Cache is working");
+            else if (c->sizeKB > 0) { PSetC(s, "Cache seen by timing: "); PCatNum(s, c->sizeKB); PCatC(s, " KB"); }
+            else if (c->sizeKB == kStepUnclear) PSetC(s, "Timing unclear: run the test again");
+            else                    PSetC(s, "No cache seen");
+            break;
         case kNoMemory:     PSetC(s, "Not enough memory to test"); break;
         case kLockedOff:    PSetC(s, "Flush failed - restart now"); break;
         case kCardMissing:  PSetC(s, "No working cache: no response, no speed-up"); break;
@@ -2085,6 +2398,16 @@ static void SpeedText(CacheState *c, Str255 s)
     else if (c->ratio100 < kAbsentRatio) PCatC(s, " (none)");
 }
 
+/* How much faster the last block that fits reads than the biggest one, x100.
+   From the sweep alone: the cache itself is never switched. */
+static long FitGain(CacheState *c)
+{
+    short i = 0;
+    while ((1 << i) < c->sizeKB) i++;
+    if (c->sizeKB <= 0 || c->sweepN < 2 || i >= c->sweepN || !c->sweepUs[i]) return 0;
+    return (long)((c->sweepUs[c->sweepN - 1] * 100UL + c->sweepUs[i] / 2) / c->sweepUs[i]);
+}
+
 static void SimpleRows(CacheState *c, Str255 txt[kSRows], long dot[kSRows])
 {
     Boolean ci = c->machType == gestaltMacIIciType;
@@ -2098,6 +2421,51 @@ static void SimpleRows(CacheState *c, Str255 txt[kSRows], long dot[kSRows])
     }
     MacLine(c, txt[0], 170);
     dot[0] = ci ? greenColor : whiteColor;
+    if (TimingOnly(c)) {
+        PSetC(txt[1], "Processor\t68030 @ ");
+        PCatNum(txt[1], (c->mhz10 + 5) / 10);
+        PCatC(txt[1], " MHz");
+        if (AboveStock(c)) {
+            PCatC(txt[1], " (stock ");
+            PCatNum(txt[1], (c->stock10 + 5) / 10);
+            PCatC(txt[1], ")");
+        }
+        PSetC(txt[2], BuiltInCache(c) ? "Cache\t" : "External cache\t");
+        PSetC(txt[3], "Cache enabled\t");
+        PSetC(txt[4], "Reads that fit the cache\t");
+        if (c->sizeKB > 0) {
+            PCatNum(txt[2], c->sizeKB);
+            PCatC(txt[2], BuiltInCache(c) ? " KB, built in" : " KB, by timing");
+            PCatC(txt[3], "Yes, by timing");
+            PCatFixed2(txt[4], FitGain(c));
+            PCatC(txt[4], "x faster");
+            dot[2] = dot[3] = dot[4] = greenColor;
+        } else {
+            if (c->sizeKB == kStepUnclear) {
+                PCatC(txt[2], "Unclear: run again");
+                dot[2] = yellowColor;
+            } else PCatC(txt[2], "Not detected");
+            PCatC(txt[3], "Can't tell");
+            PCatC(txt[4], "Not measured");
+        }
+        if (c->siTest == kSiNotBack) {
+            PSetC(txt[3], "Cache enabled\tStill off: restart");
+            dot[3] = redColor;
+        } else if (SiTimed(c)) {            /* IIsi: really switched on and off */
+            Boolean on = c->ratio100 >= kWorkingRatio;
+            PSetC(txt[3], "Cache enabled\t");
+            PCatC(txt[3], !c->extWasOn ? "No (on for this test)"
+                          : on || c->sizeKB > 0 ? "Yes" : "Switch is on");
+            if (!c->extWasOn) dot[3] = yellowColor;
+            PSetC(txt[4], "Cache speed-up\t");
+            PCatFixed2(txt[4], c->ratio100);
+            PCatC(txt[4], on ? "x" : c->ratio100 >= kAbsentRatio ? "x (small)"
+                               : c->sizeKB > 0 ? "x (ignores the switch)" : "x (none)");
+            dot[4] = on ? greenColor
+                   : c->sizeKB > 0 || c->ratio100 >= kAbsentRatio ? yellowColor : whiteColor;
+        }
+        return;
+    }
     if (!ci) return;
 
     /* 1: CPU */
@@ -2256,12 +2624,16 @@ static void DrawLights(DialogPtr d, short numItems, CacheStateH h)
         short type; Handle ih; Rect r;
         GetDialogItem(d, numItems + kItemIcon, &type, &ih, &r);
         PlotIconID(&r, atNone, ttNone, c.pick ? kPicks[c.pick] : CardIcon(&c));
-        if (c.state != kNotIIci) {      /* small triangle: there is a menu here */
+        if (c.state != kNotIIci && !TimingOnly(&c)) {   /* small triangle: there is a menu here */
             short x = (r.left + r.right) / 2, k;
             for (k = 0; k < 4; k++) {
                 MoveTo(x - 4 + k, r.bottom + 2 + k);
                 LineTo(x + 2 - k, r.bottom + 2 + k);
             }
+        } else {                        /* drawn while checking: take it away */
+            Rect t;
+            SetRect(&t, r.left, r.bottom + 2, r.right, r.bottom + 6);
+            EraseRect(&t);
         }
 
         /* "?" in a circle: opens the About box */
@@ -2412,7 +2784,7 @@ static void FullVerdictText(CacheState *c, Str255 s)
         case kFullLeftOff:     PSetC(s, "Flush failed, cache left OFF - restart now"); break;
         default:
             PSetC(s, c->state == kNotTested ? "Waiting\xC9"
-                   : c->state == kNotIIci   ? "Not run - IIci only"
+                   : c->state == kNotIIci || TimingOnly(c) ? "Not run - IIci only"
                    : c->userMode            ? "Turn off Virtual Memory to test the card"
                                            : "Not run yet: click Run All Tests");
             break;
@@ -2571,6 +2943,7 @@ static CacheState *gInfoGraph;  /* non-zero: this popup shows the capacity graph
    or the System can't work it: then it was never off. */
 static Boolean BaselineOK(CacheState *c)
 {
+    if (TimingOnly(c) && !SiTimed(c)) return false;
     return c->sweepOffUs && c->hwSupport && !IgnoresSwitch(c);
 }
 
@@ -2673,7 +3046,8 @@ static void GraphText(CacheState *c, Str255 s)
 {
     Boolean baseOK = BaselineOK(c);
 
-    PSetC(s, "The line is read speed with the cache on, for blocks of each size. ");
+    PSetC(s, TimingOnly(c) && !SiTimed(c) ? "The line is read speed for blocks of each size. "
+                           : "The line is read speed with the cache on, for blocks of each size. ");
     if (c->sizeKB > 0) {
         short i = 0;
         while ((1 << i) < c->sizeKB) i++;
@@ -2684,12 +3058,17 @@ static void GraphText(CacheState *c, Str255 s)
             if (i + 1 < c->sweepN && c->sweepUs[i + 1] > c->sweepOffUs + c->sweepOffUs / 20)
                 PCatC(s, " Below it, a block too big for the cache reads slower than with the cache off.");
         }
+    } else if (c->sizeKB == kStepUnclear) {
+        PCatC(s, "It dips without one clean drop that lasts, so no size was found. Run the test again.");
     } else {
         PCatC(s, "It never drops, so no size was found.");
         if (baseOK && c->ratio100 < kAbsentRatio)
             PCatC(s, " It stays level with the grey, so nothing is speeding up reads.");
     }
-    if (!baseOK)
+    if (TimingOnly(c) && !SiTimed(c))
+        PCatC(s, IIsi(c) ? " No grey level: the cache wasn't switched off."
+                         : " No grey level: the cache is only switched off on a IIci.");
+    else if (!baseOK)
         PCatC(s, c->hwSupport ? " No grey level: the cache stayed on when switched off."
                               : " No grey level: this System can't switch the cache off.");
 }
@@ -2815,6 +3194,37 @@ static short RowOfItem(short it, short *row)
     return -1;
 }
 
+/* Row help on a Mac that isn't a IIci, where the usual text doesn't apply. */
+static void OtherMacHelp(CacheState *c, short sec, short row, Str255 what, Str255 advice)
+{
+    advice[0] = 0;
+    if (IIsi(c) && sec == 0 && row == 0)
+        PSetC(what, "The model the System reports. A IIsi takes a IIci cache card only through an adapter, so this test is experimental: it times memory and, if it can, switches the cache on and off with Apple's own System calls. It doesn't write to a card.");
+    else if (IIsi(c) && ((sec == 0 && row == 3) || (sec == 1 && row == 2)))
+        PSetC(what, "Apple's System calls switch the cache through bit 0 of the RBV chip; on a IIsi the adapter acts on it. This test turns the cache on, then puts it back as it was. If it was off, something has to turn it on at startup.");
+    else if (SiTimed(c) && sec == 1 && row < 2)
+        PSetC(what, row == 0 ? "Apple set aside two addresses for testing a cache card: its data and its tags. Both were read, never written. Some cards don't answer there."
+                             : "An address DayStar's software reads to find its cards. It was read, never written. Apple's card doesn't answer there.");
+    else if (SiTimed(c) && ((sec == 0 && row == 4) || (sec == 1 && (row == 3 || row == 4))))
+        PSetC(what, "The same reads from an 8K block, timed with the cache on and then off. Level times mean no cache, or an adapter that doesn't pass on the switch.");
+    else if (sec == 0 && row == 0)
+        PSetC(what, "The model the System reports. This isn't a IIci, so the panel only times reads of its own memory. It doesn't touch the cache hardware or write to a card.");
+    else if (sec == 0 && row == 1)
+        PSetC(what, "The CPU type and its clock, measured with a timed loop. If it is well above the speed this model was sold with, that speed is shown too: an accelerator or a faster clock crystal. Timing can't say which.");
+    else if (sec == 0 && row == 2 && BuiltInCache(c))
+        PSetC(what, "Found by timing alone: after this block size, all reads are at least 30% slower. The size matches the 32 KB cache built into the IIfx's logic board; timing can't prove it is that one.");
+    else if (sec == 0 && row == 2)
+        PSetC(what, "Found by timing alone: is there a block size after which all reads are at least 30% slower? It can't tell a built-in cache from a card, and a cache that is switched off looks like no cache.");
+    else if (sec == 0 && row == 3)
+        PSetC(what, "Worked out from the timing: a cache that speeds up reads must be on. If none is seen, it may be missing or switched off. The cache switch itself is only read on a IIci.");
+    else if (sec == 0 && row == 4)
+        PSetC(what, "How much faster the biggest block that fits in the cache reads than the biggest block timed. It compares block sizes, not cache on and off, so it isn't the IIci's speed-up figure.");
+    else if (sec == 1 && row == 6)
+        PSetC(what, "Writes known values to memory and reads them back, to catch a cache that returns wrong data.");
+    else
+        PSetC(what, "Not run on this Mac. It uses addresses, registers or System calls that the panel only knows on the IIci.");
+}
+
 static void ShowRowHelp(CacheStateH h, short it)
 {
     Str255 txt[kQRows > kSRows ? kQRows : kSRows], head, what, advice;
@@ -2846,6 +3256,7 @@ static void ShowRowHelp(CacheStateH h, short it)
         advice[0] = 0;
         gInfoGraph = &c;
     }
+    else if (TimingOnly(&c)) OtherMacHelp(&c, sec, row, what, advice);
     ShowInfo(head, what, advice, dot[row]);
     gInfoGraph = 0;
 }
@@ -2882,6 +3293,11 @@ static void ShowLightHelp(CacheStateH h, DialogPtr d, short numItems, short it)
         for (i = 1; i <= v[0] && head[0] < 250; i++) head[++head[0]] = v[i];
     }
     GetIndString(what, kRowStrings, full ? 24 : 23);
+    if (IIsi(&c) && TimingOnly(&c) && !full)
+        PSetC(what, "Experimental on a IIsi. Green: the timing shows a cache. White: it doesn't; the cache may be missing or switched off. Yellow: the times don't add up; run it again. Red: wrong data, or the cache didn't switch back on.");
+    else if (TimingOnly(&c))
+        PSetC(what, full ? "The chip test writes to an Apple IIci cache card, so it only runs on a IIci."
+                         : "This Mac isn't a IIci, so the panel only times reads of its own memory. Green: the timing shows a cache. White: it doesn't; the cache may be missing or switched off. Yellow: the times don't add up; run it again.");
 
     /* the findings themselves, one line each; instructions as they stand */
     sum[0] = 0;
@@ -2929,8 +3345,16 @@ static void UpdateRunTitle(DialogPtr d, short numItems, CacheStateH h, EventReco
 {
     (void)e;
     static const char *const titles[3] = { "Run Quick Test", "Run All Tests", "Test x128" };
-    short want = !(*h)->advanced ? 0 : OptionDown() ? 2 : 1;
+    short want = !(*h)->advanced || TimingOnly(*h) ? 0 : OptionDown() ? 2 : 1;
     short type; Handle ih; Rect r; Str255 t;
+
+    /* the chip test only runs on a IIci: drop the Option hint on other Macs */
+    if (!(*h)->hintCut && (*h)->state != kNotTested && (*h)->machType != gestaltMacIIciType) {
+        (*h)->hintCut = 1;
+        GetDialogItem(d, numItems + kItemFNote, &type, &ih, &r);
+        PSetC(t, "Click a result for details.");
+        if (ih) SetDialogItemText(ih, t);
+    }
 #ifdef FORCE_OPTION                 /* emulator test builds: as if Option were held */
     want = (*h)->advanced ? 2 : 0;
 #endif
@@ -3032,6 +3456,10 @@ static void CopyReport(CacheStateH h, DialogPtr d, short numItems)
     RAddC(buf, &n, "Measurements:"); RLine(buf, &n);
     PSetC(s, "  Clock: "); PCatNum(s, c.mhz10 / 10); PCatC(s, ".");
     PCatNum(s, c.mhz10 % 10); PCatC(s, " MHz");
+    if (AboveStock(&c)) {
+        PCatC(s, " (this model's own clock: "); PCatNum(s, c.stock10 / 10); PCatC(s, ".");
+        PCatNum(s, c.stock10 % 10); PCatC(s, " MHz)");
+    }
     RAddP(buf, &n, s); RLine(buf, &n);
     if (c.onUs > 0) {
         PSetC(s, "  Reads, cache on: "); PCatNum(s, c.onUs); PCatC(s, " us");
@@ -3042,29 +3470,46 @@ static void CopyReport(CacheStateH h, DialogPtr d, short numItems)
         PSetC(s, "  Reads: not measured");
     }
     RAddP(buf, &n, s); RLine(buf, &n);
+    /* IIsi: everything the on/off test saw, for a tester's report */
+    if (c.siTest != kSiNotRun) {
+        PSetC(s, "  IIsi cache switch: "); SiText(&c, s);
+        RAddP(buf, &n, s); RLine(buf, &n);
+        PSetC(s, "  HWPriv results: flush ");
+        if (c.siCalls > 0) PCatNum(s, c.siFlush); else PCatC(s, "not called");
+        if (c.siCalls > 1) { PCatC(s, ", enable "); PCatNum(s, c.siOn); }
+        if (c.siCalls > 2) { PCatC(s, ", disable "); PCatNum(s, c.siOff); }
+        RAddP(buf, &n, s); RLine(buf, &n);
+    }
     /* register values only if the register really was read */
     PSetC(s, "  RBV port B");
-    if (c.rbvRead) {
+    if (c.rbvRead && c.siTest != kSiNotRun) {
+        PCatC(s, ": before "); PCatHex(s, c.rbvBefore, 2);
+        if (c.siCalls > 1) { PCatC(s, ", on "); PCatHex(s, c.rbvOn, 2); }
+        if (c.siCalls > 2) { PCatC(s, ", off "); PCatHex(s, c.rbvOff, 2);
+                             PCatC(s, ", after "); PCatHex(s, c.rbvAfter, 2); }
+    } else if (c.rbvRead) {
         PCatC(s, ": on "); PCatHex(s, c.rbvOn, 2);
         PCatC(s, ", off "); PCatHex(s, c.rbvOff, 2);
         if (c.rbvBit >= 0) { PCatC(s, ", cache bit "); PCatNum(s, c.rbvBit); }
         else PCatC(s, ", no bit moved");
     } else {
         PCatC(s, " unavailable");
-        if (c.userMode)        PCatC(s, " (VM on)");
+        if (TimingOnly(&c) && !IIsi(&c)) PCatC(s, " (IIci only)");
+        else if (c.userMode)   PCatC(s, " (VM on)");
         else if (!c.hwSupport) PCatC(s, " (System lacks the cache calls)");
     }
     RAddP(buf, &n, s); RLine(buf, &n);
     {
         const char *ans[3] = { "not probed", "answers", "no answer" };
         if (c.userMode) ans[0] = "not probed (VM on)";
+        if (TimingOnly(&c) && !IIsi(&c)) ans[0] = "not probed (IIci only)";
         PSetC(s, "  $52000000 data window: ");  PCatC(s, ans[c.dataSlot]);
         RAddP(buf, &n, s); RLine(buf, &n);
         PSetC(s, "  $52800000 tag window: ");   PCatC(s, ans[c.tagSlot]);
         RAddP(buf, &n, s); RLine(buf, &n);
         PSetC(s, "  $520F0000 DayStar probe: "); PCatC(s, ans[c.slot]);
         RAddP(buf, &n, s); RLine(buf, &n);
-        if (c.state != kNotTested && c.state != kNotIIci) {
+        if (c.state != kNotTested && c.state != kNotIIci && (!TimingOnly(&c) || SiTimed(&c))) {
             short icon = CardIcon(&c);
             PSetC(s, "  Likely card: "); PCatC(s, CardIconName(icon));
             if (icon != kIconUnknown && icon != kIconNoCard)
@@ -3096,7 +3541,9 @@ static void CopyReport(CacheStateH h, DialogPtr d, short numItems)
             PCatC(s, "x  (cache off, 64K block)");
             RAddP(buf, &n, s); RLine(buf, &n);
         }
-        if (c.sizeKB < 0) {
+        if (c.sizeKB == kStepUnclear) {
+            RAddC(buf, &n, "  No clean step: some blocks read slower, but not all the bigger ones 30% slower"); RLine(buf, &n);
+        } else if (c.sizeKB < 0) {
             PSetC(s, "  No step found up to "); PCatNum(s, c.sweepMaxKB); PCatC(s, " KB");
             RAddP(buf, &n, s); RLine(buf, &n);
         }
@@ -3150,7 +3597,7 @@ static void CopyReport(CacheStateH h, DialogPtr d, short numItems)
 
 /* The panel's first instructions. Everything else here is 68020/68030 code, so a
    68000 Mac (Plus, SE, Portable, PowerBook 100...) must never reach it: up to
-   1.1.5 that crashed the Finder. This part is plain 68000 code with no
+   1.2b2 that crashed the Finder. This part is plain 68000 code with no
    relocation. CPUFlag ($012F, set by the ROM): 0 = 68000, 1 = 68010, 2 = 68020...
    There, initDev shows alert -4064 and returns cdevGenErr, so the Control Panel
    goes no further. Stack on entry: return address, cpDialog 4, cdevValue 8,

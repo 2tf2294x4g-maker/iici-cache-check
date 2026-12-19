@@ -30,7 +30,7 @@ static short Check(short h)
 }
 
 /* The first instructions, plain 68000 code: the rest needs a 68020 and Color
-   QuickDraw's GetMainDevice, so on a 68000 Mac this does nothing (up to 1.1.5 it
+   QuickDraw's GetMainDevice, so on a 68000 Mac this does nothing (up to 1.2b2 it
    crashed those Macs at every startup). CPUFlag ($012F): 0 = 68000, 1 = 68010. */
 asm(
 "    .text\n"

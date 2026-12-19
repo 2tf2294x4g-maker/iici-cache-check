@@ -1,4 +1,4 @@
-IIci Cache Check 1.1.6
+IIci Cache Check 1.2b4 (test version)
 ======================
 A control panel for the Macintosh IIci: is there something in the cache slot, is it speeding the Mac up, how big is its cache, and are its memory chips healthy?
 Works with the Apple IIci Cache Card, and recognises accelerators such as the DayStar PowerCache (P31).
@@ -16,6 +16,17 @@ dot in front of it, and each section has a big light.
 An empty slot is yellow, not red: it is a normal way to run a IIci.
 On a black-and-white or grey screen the lights are shapes instead: solid = good, X = a confirmed
 problem, half-filled = unclear, striped = accelerator, empty = not tested or for information.
+
+OTHER MACS (new in 1.2)
+ - Other 68030 Macs (IIfx, SE/30, IIx, IIcx...): the panel times reads of its own memory to find a
+   cache and its size. It doesn't touch cache hardware. Rows that need a IIci say "Not run (IIci only)".
+   A IIfx's own 32 KB cache is shown as "built in".
+ - IIsi with a IIci cache card in an adapter (EXPERIMENTAL, not yet tried on a real IIsi): it also turns
+   the cache on and off with Apple's own System calls, times both, and reads (never writes) the card's
+   addresses to name the card. Then it puts the cache back as it was. "No (on for this test)" means the
+   cache was off and something has to turn it on at startup. Needs Virtual Memory off.
+ - The chip test that writes to a card only ever runs on a IIci.
+ - 68020 and 68040 Macs: the panel says "This Mac is not a IIci" and tests nothing.
 
 68000 MACS (Plus, SE, Classic, Portable, PowerBook 100)
  - The panel needs a 68030. From 1.1.6 it says so on a 68000 Mac and stops.
@@ -61,8 +72,8 @@ BUTTONS
 
 SIMPLE VIEW (opens first; runs the Quick Check by itself)
  - One light and a verdict, then:
-   This Mac: model name and Gestalt machine ID (a IIci is ID 11). On any other
-     Mac the panel says "This Mac is not a IIci" and tests nothing.
+   This Mac: model name and Gestalt machine ID (a IIci is ID 11). For
+     other Macs see OTHER MACS below.
    Processor: 68030 and its clock (25 MHz = stock IIci; faster = accelerator, blue). Measured
      with short timed loops between interrupts (up to 1.1.3 a 25 MHz IIci could read 24,
      mostly on System 7.1, whose microsecond clock is uneven).
