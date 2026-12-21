@@ -47,6 +47,8 @@ chips healthy?
 - If the match is wrong or "?", click the picture and pick your card from the menu. That changes the
   picture and adds a "User-selected card" line to Copy Report; no test result changes, and it goes back to
   Automatic when the panel is reopened. A report from a card we haven't measured is very welcome.
+  From 1.1.7 the menu also has Bolle's Micron clone and the newer Technology Works 64K board.
+- From 1.1.7: on a Mac that isn't a IIci, the startup icon and the picture in the panel are crossed out.
 - Safe by design: nothing is written to the card unless both test windows answer, VM is confirmed
   off, the RBV register bit confirms the cache is off, and a restart lock is in place. If the
   post-test flush fails, the panel won't turn the cache back on and asks you to restart.
@@ -78,6 +80,15 @@ New in 1.1.5. In the Advanced view, click **Measured capacity** (the row with th
 This is a test that finds the cache's size, not a measure of how fast programs run.
 
 ## Tested
+
+Version 1.1.7 (2026-12-21) has a new startup icon and touched-up card pictures, and fixes a crash at startup. Up to
+1.1.6 the startup icon used routines that only exist with System 7 and Color QuickDraw without checking for them,
+so on System 6 the Mac stopped with "unimplemented trap" at every startup (seen on an emulated IIci with System
+6.0.8). A Plus or SE with a 68020 or 68030 accelerator should do the same on System 7 (found by reading the code,
+not tried). From 1.1.7 the startup icon checks for both: it draws nothing on System 6, and only the black-and-white
+icon without Color QuickDraw. The tests themselves don't change. Checked on a real IIci with the DayStar P31 and
+System 7.0.1, and in emulation: IIci on System 6.0.8, 7.0.1 (colour, black and white, 32-bit, Virtual Memory) and
+7.5.5, and a Macintosh Portable on 7.0.1.
 
 Version 1.1.6 changes only what happens on a 68000 Mac. That was checked on an emulated Macintosh Portable (System
 7.5.5), and an emulated IIci gives the same results as 1.1.5. It hasn't been run on a real Mac.
@@ -139,13 +150,17 @@ plus status bits 8-11, most likely one valid bit per longword of a 16-byte line.
 
 ## Install
 
-Download `IIci-Cache-Check-1.1.6.bin` (MacBinary) or `IIci-Cache-Check-1.1.6.dsk` (1.4 MB HFS floppy image)
+Download `IIci-Cache-Check-1.1.7.bin` (MacBinary) or `IIci-Cache-Check-1.1.7.dsk` (1.4 MB HFS floppy image)
 from the release, and drop the control panel on the System Folder. No restart needed.
 
 **68000 Macs (Plus, SE, Classic, Portable, PowerBook 100): don't use 1.1.5 or earlier there.** Those versions crash
 when opened, and if they are in Control Panels their startup icon crashes the Mac at every startup. To recover,
 restart holding Shift (extensions off) and take IIci Cache Check out of Control Panels. From 1.1.6 the panel says it
 needs a 68030 and stops, and the startup icon is skipped. IIci owners don't need to update for this.
+
+**System 6: don't use 1.1.6 or earlier.** Their startup icon stops the Mac at every startup there. To recover,
+restart holding Shift and take IIci Cache Check out of the System Folder. 1.1.7 draws no icon on System 6. The
+panel itself needs System 7.
 
 If the Finder still shows the old black-and-white icon after an update, rebuild the desktop
 (hold Command-Option at startup).
@@ -187,11 +202,12 @@ About box:
 
 ## Credits
 
-The colour icon (version 1.1.3 and later) and the card pictures (1.1.4 and later) are by
-**slomacuser**, who drew them for IIci Cache Check. The original icon files are in
+The colour icon (version 1.1.3 and later), the card pictures (1.1.4 and later) and the control panel icon with
+its crossed-out version (1.1.7 and later) are by **slomacuser**, who drew them for IIci Cache Check. The original icon files are in
 [`icon/`](icon/); `make_icon.py` turns the current one into the control panel's icon resources at
-build time. The Technology Works 64K and green PowerCache pictures appear only when picked from the
-menu: no one has run the panel with the first, and the two PowerCache boards differ only in colour.
+build time. The Technology Works 64K (both boards), green PowerCache and Bolle Micron clone pictures
+appear only when picked from the menu: no one has run the panel with the Technology Works cards, the two
+PowerCache boards differ only in colour, and the clone should measure like the Micron.
 
 The Micron XCeed notes come from **Bolle**'s schematic and GAL dumps.
 
