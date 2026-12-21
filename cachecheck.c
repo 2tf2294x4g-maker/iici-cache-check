@@ -1532,6 +1532,9 @@ static void RunTest(CacheStateH h)
 #ifdef kFakeMach                /* emulator test builds: pretend to be another Mac */
     mach = kFakeMach;
 #endif
+#ifdef kFakeMach                /* emulator test builds: pretend to be another Mac */
+    mach = kFakeMach;
+#endif
     (*h)->machType = mach;
     (*h)->stock10 = StockMHz10(mach);
     {
@@ -1645,15 +1648,19 @@ static void RunTest(CacheStateH h)
 
 /* Card pictures by slomacuser. The IDs come from make_icon.py. */
 enum {
-    kIconApple     = -4064,     /* also the panel's own icon */
+    kIconPanel     = -4064,     /* the panel's own icon */
     kIconUnknown   = -4060,
     kIconNoCard    = -4059,
     kIconFastCache = -4058,
     kIconMicron    = -4057,
     kIconATTO      = -4056,
     kIconPowerCache= -4055,     /* dark board */
-    kIconPowerGreen= -4054,     /* these two only when picked by hand */
-    kIconTechWorks = -4053
+    kIconPowerGreen= -4054,     /* only when picked by hand */
+    kIconTechWorks = -4053,     /* only when picked by hand */
+    kIconApple     = -4052,
+    kIconClone     = -4051,     /* only when picked by hand */
+    kIconTechNew   = -4050,     /* only when picked by hand */
+    kIconCrossed   = -4049      /* the panel's own icon, crossed out: not a IIci */
 };
 
 /* Pick the picture for the card in the slot. A card can't name itself, so
@@ -1677,8 +1684,9 @@ static short CardIcon(CacheState *c)
     /* a IIsi's 20 MHz is often raised to 25, so only a IIci-style fast CPU counts */
     Boolean accel = c->accel || !c->is030 || (SiTimed(c) && c->mhz10 >= kAccelMHz10);
 
-    if (c->state == kNotIIci || (TimingOnly(c) && !SiTimed(c)))
-        return kIconApple;              /* no slot: own icon */
+    /* No cache slot (not a IIci, nor a IIsi with an adapter): crossed out */
+    if (c->state == kNotIIci || (TimingOnly(c) && !IIsi(c))) return kIconCrossed;
+    if (TimingOnly(c) && !SiTimed(c)) return kIconPanel;   /* IIsi, cache not switched */
 
     if (accel) {
         /* With Power Central's cache off the P31 shows no size at all (-1). */
@@ -1711,6 +1719,8 @@ static const char *CardIconName(short icon)
         case kIconPowerCache: return "DayStar PowerCache";
         case kIconPowerGreen: return "DayStar PowerCache (green)";
         case kIconTechWorks:  return "Technology Works 64K";
+        case kIconTechNew:    return "Technology Works 64K (new)";
+        case kIconClone:      return "Micron clone by Bolle";
         default:              return "unknown";
     }
 }
@@ -1719,10 +1729,10 @@ static const char *CardIconName(short icon)
    the picture and adds "User-selected card" to the report, nothing else. Menu items:
    1 = automatic, 2 = divider, 3... = kPicks[1]... */
 #define kCardMenuID  20483
-#define kPickCount   8
+#define kPickCount   10
 static const short kPicks[kPickCount + 1] = {
     0, kIconApple, kIconATTO, kIconFastCache, kIconPowerCache, kIconPowerGreen,
-    kIconMicron, kIconTechWorks, kIconUnknown
+    kIconMicron, kIconClone, kIconTechWorks, kIconTechNew, kIconUnknown
 };
 
 static const char *PickName(short pick)
@@ -2620,10 +2630,21 @@ static void DrawLights(DialogPtr d, short numItems, CacheStateH h)
     SetPort(d);
     PenNormal();
 
-    {   /* the card found; the pictures share one outline, so no erase */
+    {   /* the card found */
         short type; Handle ih; Rect r;
+        short icon = c.pick ? kPicks[c.pick] : CardIcon(&c);
+        RgnHandle in = NewRgn(), out = NewRgn();
         GetDialogItem(d, numItems + kItemIcon, &type, &ih, &r);
-        PlotIconID(&r, atNone, ttNone, c.pick ? kPicks[c.pick] : CardIcon(&c));
+        /* clear only what is outside this picture's outline (the last one may
+           have been bigger): no flicker */
+        if (in && out && IconIDToRgn(in, &r, atNone, icon) == noErr) {
+            RectRgn(out, &r);
+            DiffRgn(out, in, out);
+            EraseRgn(out);
+        }
+        if (in) DisposeRgn(in);
+        if (out) DisposeRgn(out);
+        PlotIconID(&r, atNone, ttNone, icon);
         if (c.state != kNotIIci && !TimingOnly(&c)) {   /* small triangle: there is a menu here */
             short x = (r.left + r.right) / 2, k;
             for (k = 0; k < 4; k++) {
@@ -2632,7 +2653,7 @@ static void DrawLights(DialogPtr d, short numItems, CacheStateH h)
             }
         } else {                        /* drawn while checking: take it away */
             Rect t;
-            SetRect(&t, r.left, r.bottom + 2, r.right, r.bottom + 6);
+            SetRect(&t, r.left, r.bottom + 2, r.right, r.bottom + 7);
             EraseRect(&t);
         }
 
@@ -2695,9 +2716,10 @@ static void DrawLights(DialogPtr d, short numItems, CacheStateH h)
         MoveTo(100, 296);                LineTo(425, 296);
     }
 #ifdef kShowAllIcons    /* emulator test builds: every card picture in a row */
-    for (i = kIconUnknown; i <= kIconTechWorks; i++) {
+    for (i = kIconUnknown; i <= kIconCrossed; i++) {
         Rect q;
-        SetRect(&q, 110 + 38 * (i - kIconUnknown), 70, 142 + 38 * (i - kIconUnknown), 102);
+        short k = i - kIconUnknown;
+        SetRect(&q, 110 + 38 * (k % 8), 70 + 34 * (k / 8), 142 + 38 * (k % 8), 102 + 34 * (k / 8));
         PlotIconID(&q, atNone, ttNone, i);
     }
 #endif

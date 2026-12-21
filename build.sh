@@ -15,10 +15,15 @@ python3 make_icon.py build/icon.r > /dev/null
     -Wl,--mac-flat -Wl,-eCACHECDEVGATE -Wl,-gc-sections \
     cachecheck.c -o build/cachecheck.flt
 
-# startup icon ('INIT' resource): draws the icon at boot, tests nothing
-"$BIN/m68k-apple-macos-gcc" -O2 -m68030 -Wall -Wno-array-bounds -ffunction-sections \
-    -Wl,--mac-flat -Wl,-eSHOWICONGATE -Wl,-gc-sections \
-    showicon.c -o build/showicon.flt
+# startup icon ('INIT' resource): draws the icon at boot, tests nothing.
+# Plain machine code, no Retro68 start-up code: it must not need relocating.
+"$BIN/m68k-apple-macos-gcc" -O2 -m68000 -Wall -Wno-array-bounds -fno-toplevel-reorder \
+    -c showicon.c -o build/showicon.o
+if "$BIN/m68k-apple-macos-objdump" -r build/showicon.o | grep -q R_68K \
+   || "$BIN/m68k-apple-macos-nm" build/showicon.o | grep -q " [UDdBb] "; then
+    echo "showicon.c needs relocating or a library routine - not built"; exit 1
+fi
+"$BIN/m68k-apple-macos-objcopy" -O binary -j .text build/showicon.o build/showicon.flt
 
 cd build
 "$BIN/Rez" -I "$TC/RIncludes" -I . -I .. ../cachecheck.r \
