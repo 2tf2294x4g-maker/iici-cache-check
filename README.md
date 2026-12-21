@@ -63,7 +63,7 @@ Full details of every line and colour are in [`Read Me.txt`](Read%20Me.txt).
 
 ## Version 1.2 (test version)
 
-1.2b4 is a pre-release. The normal download is still 1.1.6.
+1.2b5 is a pre-release. The normal download is 1.1.7.
 
 - **Other 68030 Macs** (IIfx, SE/30, IIx, IIcx...): finds a cache and its size by timing the Mac's own memory. No cache
   hardware is touched.
@@ -79,9 +79,11 @@ Full details of every line and colour are in [`Read Me.txt`](Read%20Me.txt).
 | IIci, DayStar PowerCache P31 | 1.2b3 | 88,868 / 208,904 us, 2.35x, 32 KB, 50 MHz |
 | IIci, empty slot | 1.2b4 | 299,397 / 299,881 us, 1.00x, no card detected |
 | IIfx | 1.2b3 | 32 KB (its built-in cache), 1.86x, 40 MHz |
-| IIsi with an adapter | - | **not tested yet: reports very welcome** |
+| IIsi, no card (25 MHz) | 1.2b4 | no cache, overclock read correctly (Fizzbinn) |
+| IIsi, DayStar adapter + FastCache | 1.2b4 | 64 KB detected; then froze after a click, and the Mac had trouble starting afterwards, cause not known yet (Fizzbinn) |
 
-1.2b4 changes only wording from 1.2b3.
+1.2b4 changes only wording from 1.2b3. 1.2b5 adds everything from 1.1.7 (new icons, the System 6 startup fix);
+the tests are the same as in 1.2b4.
 
 ## The capacity graph
 
