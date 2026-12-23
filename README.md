@@ -225,14 +225,43 @@ About box:
 
 ![About box](screenshots/about-box.png)
 
+## Icons
+
+Every icon in IIci Cache Check is the work of **slomacuser**, who drew them for this project and gave the
+panel its look. It started with one colour icon (1.1.3) and grew into a picture for each cache card
+(1.1.4) and a proper control panel icon (1.1.7). slomacuser also tests new versions on a real IIci. Thank you!
+
+**The control panel.** This icon shows in the Finder, in the About box and at startup. On a Mac that isn't a IIci
+or a IIsi, the crossed-out one shows at startup and in the panel.
+
+| ![Control panel icon](icon/png/control-panel.png) | ![Control panel icon, crossed out](icon/png/control-panel-crossed.png) |
+|:---:|:---:|
+| IIci Cache Check | Not a IIci or IIsi |
+
+**The cards.** The panel shows the picture that best matches what it measured, or you can click the picture and
+pick your card from the menu.
+
+| ![Apple IIci Cache Card](icon/png/apple.png) | ![DayStar FastCache 64K](icon/png/daystar-fastcache.png) | ![Micron Xceed 128K](icon/png/micron-xceed.png) | ![ATTO Cache C1](icon/png/atto-c1.png) | ![DayStar PowerCache, dark board](icon/png/daystar-powercache-dark.png) |
+|:---:|:---:|:---:|:---:|:---:|
+| Apple IIci Cache Card | DayStar FastCache 64K | Micron Xceed 128K | ATTO Cache C1 | DayStar PowerCache (dark) |
+| ![DayStar PowerCache, green board](icon/png/daystar-powercache-green.png) | ![Micron clone by Bolle](icon/png/micron-clone-bolle.png) | ![Technology Works 64K](icon/png/technology-works.png) | ![Technology Works 64K, newer board](icon/png/technology-works-new.png) | ![No card](icon/png/no-card.png) |
+| DayStar PowerCache (green) * | Micron clone by Bolle * | Technology Works 64K * | Technology Works 64K (new) * | No card found |
+
+![Unknown card](icon/png/unknown.png) is for a card the panel can't match.
+
+\* Only shown when picked from the menu: no one has run the panel with the Technology Works cards, the two
+PowerCache boards differ only in colour, and the clone should measure like the Micron.
+
+**In black and white,** each icon has its own version:
+
+![The icons in black and white](icon/png/black-and-white.png)
+
+The original icon files are in [`icon/`](icon/); `make_icon.py` turns the newest one into the control panel's
+icon resources at build time.
+
 ## Credits
 
-The colour icon (version 1.1.3 and later), the card pictures (1.1.4 and later) and the control panel icon with
-its crossed-out version (1.1.7 and later) are by **slomacuser**, who drew them for IIci Cache Check. The original icon files are in
-[`icon/`](icon/); `make_icon.py` turns the current one into the control panel's icon resources at
-build time. The Technology Works 64K (both boards), green PowerCache and Bolle Micron clone pictures
-appear only when picked from the menu: no one has run the panel with the Technology Works cards, the two
-PowerCache boards differ only in colour, and the clone should measure like the Micron.
+All icons are by **slomacuser**: see [Icons](#icons).
 
 The Micron XCeed notes come from **Bolle**'s schematic and GAL dumps.
 
