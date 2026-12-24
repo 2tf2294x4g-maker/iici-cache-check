@@ -22,7 +22,7 @@ OTHER MACS (new in 1.2)
  - Other 68030 Macs (IIfx, SE/30, IIx, IIcx...): the panel times reads of its own memory to find a
    cache and its size. It doesn't touch cache hardware. Rows that need a IIci say "Not run (IIci only)".
    A IIfx's own 32 KB cache is shown as "built in".
- - IIsi with a IIci cache card in an adapter (EXPERIMENTAL, not yet tried on a real IIsi): it also turns
+ - IIsi with a IIci cache card in an adapter (EXPERIMENTAL): it also turns
    the cache on and off with Apple's own System calls, times both, and reads (never writes) the card's
    addresses to name the card. Then it puts the cache back as it was. "No (on for this test)" means the
    cache was off and something has to turn it on at startup. Needs Virtual Memory off.

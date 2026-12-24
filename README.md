@@ -79,6 +79,8 @@ Full details of every line and colour are in [`Read Me.txt`](Read%20Me.txt).
 | IIci, DayStar PowerCache P31 | 1.2b3 | 88,868 / 208,904 us, 2.35x, 32 KB, 50 MHz |
 | IIci, empty slot | 1.2b4 | 299,397 / 299,881 us, 1.00x, no card detected |
 | IIfx | 1.2b3 | 32 KB (its built-in cache), 1.86x, 40 MHz |
+| IIsi (20 MHz), Bolle's adapter + DayStar FastCache | 1.2b5 | 197,272 / 374,996 us, 1.90x, 64 KB, 32-bit mode; 1.91x on a second run (slomacuser) |
+| IIsi (25 MHz), Bolle's adapter + DayStar FastCache | 1.2b5 | 156,343 / 297,840 us, 1.91x, 64 KB (slomacuser) |
 | IIsi, no card (25 MHz) | 1.2b4 | no cache, overclock read correctly (Fizzbinn) |
 | IIsi, DayStar adapter + FastCache | 1.2b4 | 64 KB detected; then froze after a click, and the Mac had trouble starting afterwards, cause not known yet (Fizzbinn) |
 
