@@ -1,4 +1,4 @@
-IIci Cache Check 1.2b10 (test version)
+IIci Cache Check 1.2
 ======================
 A control panel for the Macintosh IIci: is there something in the cache slot, is it speeding the Mac up, how big is its cache, and are its memory chips healthy?
 Works with the Apple IIci Cache Card, and recognises accelerators such as the DayStar PowerCache (P31).
@@ -33,10 +33,12 @@ OTHER MACS (new in 1.2)
    it fits an SE/30's screen. If the window sits too low it moves up while Advanced is open. On a IIci
    with a 512x384 screen the bottom of the Advanced view is still cut off.
  - The panel doesn't guess the card's name on a Mac that isn't a IIci or IIsi, but you can pick it: click the
-   picture (new in 1.2b10).
- - Small screens (SE/30, or 512x384): up to 1.2b6 the panel could stop opening there, with error -192,
-   after its window was moved and closed in the Advanced view. 1.2b7 fixes that. If a copy gives the
+   picture.
+ - Small screens (SE/30, or 512x384): up to 1.1.7 the panel could stop opening there, with error -192,
+   after its window was moved and closed in the Advanced view. 1.2 fixes that. If a copy gives the
    error, throw it away and copy the panel again.
+ - Plus or SE with a 68020 or better accelerator: up to 1.1.7 the panel crashed there when opened
+   ("unimplemented trap"), because those Macs have no Color QuickDraw. 1.2 fixes that.
  - 68020 and 68040 Macs: the panel says "This Mac is not a IIci" and tests nothing.
 
 68000 MACS (Plus, SE, Classic, Portable, PowerBook 100)
@@ -90,7 +92,7 @@ BUTTONS
 SIMPLE VIEW (opens first; runs the Quick Check by itself)
  - One light and a verdict, then:
    This Mac: model name and Gestalt machine ID (a IIci is ID 11). For
-     other Macs see OTHER MACS below.
+     other Macs see OTHER MACS above.
    Processor: 68030 and its clock (25 MHz = stock IIci; faster = accelerator, blue). Measured
      with short timed loops between interrupts (up to 1.1.3 a 25 MHz IIci could read 24,
      mostly on System 7.1, whose microsecond clock is uneven).
@@ -201,9 +203,12 @@ READING THEM TOGETHER
    the same, so try reseating it, or another card.
  - DayStar P31: blue Processor line, top green if its cache speeds things up; Full Test not applicable.
 
-TESTED, version 1.2 (test versions), on real Macs:
+TESTED, version 1.2 (the same code as test version 1.2b11), on real Macs:
+ - IIci with the Apple IIci Cache Card, System 7.0.1: 1.90x, 32 KB, Full Test green for 128 passes (1.2b11);
+ - IIci with the DayStar PowerCache P31: 2.35x, 32 KB, 50 MHz (1.2b3); empty slot: 1.00x (1.2b4);
  - SE/30 with Bolle's adapter, DayStar PowerCache P31 and ROM-inator II, System 7.5.5: 50 MHz, 32 KB by
-   timing (1.2b7); picking the card and the Advanced view checked with 1.2b10;
+   timing (1.2b11);
+ - IIfx: its built-in 32 KB cache, 1.86x (1.2b3);
  - 20 MHz IIsi with Bolle's adapter and a DayStar FastCache, System 7.5.3: 1.91x, 64 KB, in 24-bit and
    32-bit mode (1.2b6, slomacuser).
 The README on GitHub has the full table.
@@ -250,4 +255,4 @@ respond, and its RBV cache bit never moves, so the Full Test is not run: "Cache 
 By Greg Campbell. Icons by slomacuser (colour icon from version 1.1.3, card pictures from 1.1.4,
 control panel icon from 1.1.7). Cache-size sweep after
 David Cook's tests and zigzagjoe's suggestion on 68kMLA. The capacity graph follows David Cook's graphs.
-Built with Retro68. Version 1.1.7, 2026-12-21.
+Built with Retro68. Version 1.2, 2026-12-27.

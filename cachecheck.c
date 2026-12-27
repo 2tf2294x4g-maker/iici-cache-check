@@ -1922,6 +1922,29 @@ static void DrawVerdict(DialogPtr d, short numItems, short item, Str255 s)
     SetPort(savePort);
 }
 
+/* Screen devices and RGB colours need Color QuickDraw. A Plus or SE with a
+   68030 accelerator passes the processor check but doesn't have it, and
+   these calls would crash there (new in 1.2b11). */
+static Boolean HasColorQD(void)
+{
+    long v;
+#ifdef FAKE_NO_CQD              /* emulator test builds: as if there were none */
+    return false;
+#endif
+    return Gestalt(gestaltQuickdrawVersion, &v) == noErr && v >= gestalt8BitQD;
+}
+
+/* The main screen, with or without Color QuickDraw. */
+static void MainScreen(Rect *r)
+{
+    if (HasColorQD()) *r = (**GetMainDevice()).gdRect;
+    else {
+        GrafPtr wm;
+        GetWMgrPort(&wm);
+        *r = wm->portBits.bounds;
+    }
+}
+
 /* Can this screen show the light colours? Not at 1 or 2 bits, nor in greys. */
 static Boolean MonoScreen(void)
 {
@@ -1930,6 +1953,7 @@ static Boolean MonoScreen(void)
     Point a, b;
     GDHandle gd;
 
+    if (!HasColorQD()) return true;
     GetPort(&p);
     r = p->portRect;
     a.v = r.top; a.h = r.left; b.v = r.bottom; b.h = r.right;
@@ -2647,18 +2671,22 @@ static void SimpleRows(CacheState *c, Str255 txt[kSRows], long dot[kSRows])
 static short MoveUpBy(DialogPtr d, short top, short height)
 {
     Rect g = d->portRect;
-    GDHandle gd;
-    short room, least;
+    short room, least, bar = GetMBarHeight();
 
-    LocalToGlobal((Point *)&g.top);
-    LocalToGlobal((Point *)&g.bottom);
-    gd = GetMaxDevice(&g);
-    if (!gd) return 0;
-    g = (**gd).gdRect;
+    if (HasColorQD()) {
+        GDHandle gd;
+        LocalToGlobal((Point *)&g.top);
+        LocalToGlobal((Point *)&g.bottom);
+        gd = GetMaxDevice(&g);
+        if (!gd) return 0;
+        g = (**gd).gdRect;
+        if (gd != GetMainDevice()) bar = 0;     /* no menu bar on that screen */
+    } else
+        MainScreen(&g);
 #ifdef FAKE_SCREEN_H            /* emulator test builds: a shorter screen */
     g.bottom = g.top + FAKE_SCREEN_H;
 #endif
-    least = g.top + 20 + (gd == GetMainDevice() ? GetMBarHeight() : 0);   /* title bar */
+    least = g.top + 20 + bar;                           /* 20: title bar */
     room = g.bottom - 3 - height;                       /* 3: frame and shadow */
     if (room < least) room = least;
     return top > room ? top - room : 0;
@@ -3013,7 +3041,6 @@ static void ShowAbout(void)
     Handle vh = Get1Resource('vers', 1);
     DialogPtr d;
     GrafPtr savePort;
-    GDHandle gd;
     Rect sr;
     short item, w, room;
 
@@ -3046,8 +3073,7 @@ static void ShowAbout(void)
 #endif
     /* centred across, and placed so the tall version fits below the menu bar
        (a third of the spare height above it, like an alert) */
-    gd = GetMainDevice();
-    sr = (**gd).gdRect;
+    MainScreen(&sr);
     w = d->portRect.right - d->portRect.left;
     room = sr.bottom - sr.top - GetMBarHeight() - kAboutTallH;
     MoveWindow(d, sr.left + (sr.right - sr.left - w) / 2,
@@ -3272,7 +3298,6 @@ static void ShowInfo(Str255 head, Str255 what, Str255 advice, long colour)
 {
     DialogPtr d = GetNewDialog(kInfoDialog, 0, (WindowPtr)-1);
     GrafPtr savePort;
-    GDHandle gd;
     Rect r, sr;
     short type, y, w, k, hgt, left = 16, right, item;
     Handle ih;
@@ -3311,8 +3336,7 @@ static void ShowInfo(Str255 head, Str255 what, Str255 advice, long colour)
     MoveControl((ControlHandle)ih, r.left, r.top);
     y = r.bottom + 12;
     SizeWindow(d, w, y, false);
-    gd = GetMainDevice();
-    sr = (**gd).gdRect;
+    MainScreen(&sr);
     MoveWindow(d, sr.left + (sr.right - sr.left - w) / 2,
                sr.top + GetMBarHeight() + (sr.bottom - sr.top - GetMBarHeight() - y) / 3, false);
     SetDialogDefaultItem(d, kInfoOK);

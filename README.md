@@ -49,7 +49,7 @@ chips healthy?
   Automatic when the panel is reopened. A report from a card we haven't measured is very welcome.
   From 1.1.7 the menu also has Bolle's Micron clone and the newer Technology Works 64K board.
 - From 1.1.7: on a Mac that isn't a IIci, the startup icon and the picture in the panel are crossed out.
-  From 1.2b5 a IIsi isn't, since it takes a IIci cache card through an adapter.
+  From 1.2 a IIsi isn't, since it takes a IIci cache card through an adapter.
 - Safe by design: nothing is written to the card unless both test windows answer, VM is confirmed
   off, the RBV register bit confirms the cache is off, and a restart lock is in place. If the
   post-test flush fails, the panel won't turn the cache back on and asks you to restart.
@@ -61,53 +61,27 @@ chips healthy?
 
 Full details of every line and colour are in [`Read Me.txt`](Read%20Me.txt).
 
-## Version 1.2 (test version)
+## Other Macs (new in 1.2)
 
-1.2b10 is a test version. The normal download is 1.1.7.
-
-- **Other 68030 Macs** (IIfx, SE/30, IIx, IIcx...): finds a cache and its size by timing the Mac's own memory. No cache
-  hardware is touched.
+- **Other 68030 Macs** (IIfx, SE/30, IIx, IIcx...): the panel finds a cache and its size by timing the Mac's own memory.
+  No cache hardware is touched, and it doesn't guess which card is fitted, but you can pick yours from the picture's menu.
 - **IIsi with a IIci cache card in an adapter (experimental):** opening the panel only times memory. **Run Quick Test**
   turns the cache on and off with Apple's documented System calls, times both, reads the card's addresses to name the
-  card, and puts the cache back as it was. Nothing is written to the card. The IIsi's board doesn't wire the RBV's cache bits to the slot, so the adapter has to act on
+  card, and puts the cache back as it was. Nothing is written to the card. Each step is named on screen, so a freeze
+  shows where it happened. The IIsi's board doesn't wire the RBV's cache bits to the slot, so the adapter has to act on
   them; **Bolle** explained on 68kMLA how that adapter does it.
-- The chip test still runs on a IIci only, and its code is unchanged.
+- **The chip test (Full Test) still runs on a IIci only.** On other Macs the Advanced view leaves it out.
 
-| Real Mac | Version | Result |
-|---|---|---|
-| IIci, Apple card | 1.2b4 | 157,415 / 299,404 us, 1.90x, 32 KB, 128 chip-test passes |
-| IIci, DayStar PowerCache P31 | 1.2b3 | 88,868 / 208,904 us, 2.35x, 32 KB, 50 MHz |
-| IIci, empty slot | 1.2b4 | 299,397 / 299,881 us, 1.00x, no card detected |
-| IIfx | 1.2b3 | 32 KB (its built-in cache), 1.86x, 40 MHz |
-| SE/30, Bolle's adapter + DayStar PowerCache P31, ROM-inator II | 1.2b7 | 50 MHz, 32 KB found by timing. 128K of reads: 22.8 ms inside the cache, 72.3 ms past it (3.17x), 56.5 ms with PowerCache off (1.2b6). 1.2b10 also runs on this Mac |
-| IIsi (20 MHz), Bolle's adapter + DayStar FastCache | 1.2b6 | 196,922 / 375,311 us in 32-bit mode, 196,989 / 375,646 us in 24-bit mode, 1.91x, 64 KB, cache put back on after the test (slomacuser) |
-| IIsi (20 MHz), Bolle's adapter + DayStar FastCache | 1.2b5 | 197,272 / 374,996 us, 1.90x, 64 KB, 32-bit mode; 1.91x on a second run (slomacuser) |
-| IIsi (25 MHz), Bolle's adapter + DayStar FastCache | 1.2b5 | 156,343 / 297,840 us, 1.91x, 64 KB (slomacuser) |
-| IIsi, no card (25 MHz) | 1.2b4 | no cache, overclock read correctly (Fizzbinn) |
-| IIsi, DayStar adapter + FastCache | 1.2b4 | 64 KB detected; then froze after a click, and the Mac had trouble starting afterwards, cause not known yet (Fizzbinn) |
+Version 1.2 also fixes these problems of 1.1.7 and earlier:
+- **Error -192 on small screens** (SE/30, or 512x384): the panel could stop opening after its window was moved and then
+  closed in the Advanced view. If your copy already gives this error, throw it away and use a fresh one.
+- **The empty grey strip** on the right of the window on those screens.
+- **A crash on Macs with a 68020 or better but no Color QuickDraw,** such as a Plus or SE with an accelerator: the panel
+  stopped with "unimplemented trap" when opened. Reproduced and fixed in emulation, on a Macintosh Portable with the
+  panel's processor check taken out; not tried on a real accelerated Mac.
 
-1.2b4 changes only wording from 1.2b3. 1.2b5 adds everything from 1.1.7 (new icons, the System 6 startup fix);
-the tests are the same as in 1.2b4.
-
-1.2b6 changes only the IIsi test:
-- Opening the panel no longer switches the cache or reads the card. That waits for a click on **Run Quick Test**.
-- It times memory before switching anything, to see whether the cache really was on, and puts it back that way. An
-  adapter can turn the cache off at a restart while the Mac's own register still says "on".
-- If the flush fails when the cache is put back, the cache stays off and the panel asks for a restart.
-- Each step is named on screen, so a freeze shows where it happened.
-
-1.2b7 fixes error -192 on small screens (SE/30, or 512x384): the panel wouldn't open again after its window was
-moved and then closed in the Advanced view. The tests are the same as in 1.2b6. A copy that already gives the error
-has to be replaced with a fresh one.
-
-1.2b8 removes the empty grey strip on the right of the window on the same small screens. The tests are unchanged.
-
-1.2b9 makes the Advanced view fit an SE/30's screen. On a Mac that isn't a IIci it no longer shows the Full Test part,
-which can't run there, and a window that sits too low moves up while Advanced is open. The tests are unchanged. On a
-IIci with a 512x384 screen the bottom of the Advanced view is still cut off.
-
-1.2b10 lets you name your card on any 68030 Mac: click the picture and pick it from the menu, as on a IIci. Before, the
-menu was missing on other Macs. The panel still doesn't guess the card there, and the tests are unchanged.
+A window that sits too low now moves up while Advanced is open. On a IIci with a 512x384 screen the bottom of the Advanced
+view is still cut off.
 
 ## The capacity graph
 
@@ -129,6 +103,24 @@ New in 1.1.5. In the Advanced view, click **Measured capacity** (the row with th
 This is a test that finds the cache's size, not a measure of how fast programs run.
 
 ## Tested
+
+**Version 1.2** (2026-12-27) is the same code as the last test version, 1.2b11. Results from real Macs, with the test
+version each one ran:
+
+| Real Mac | Version | Result |
+|---|---|---|
+| IIci, Apple card | 1.2b11 | 157,232 / 298,595 us, 1.90x, 32 KB, 128 clean chip-test passes (System 7.0.1) |
+| IIci, DayStar PowerCache P31 | 1.2b3 | 88,868 / 208,904 us, 2.35x, 32 KB, 50 MHz |
+| IIci, empty slot | 1.2b4 | 299,397 / 299,881 us, 1.00x, no card detected |
+| SE/30, Bolle's adapter + DayStar PowerCache P31, ROM-inator II | 1.2b11 | 50 MHz, 32 KB found by timing. 128K of reads: 22.8 ms inside the cache, 72.5 ms past it (3.17x), 56.5 ms with PowerCache off (1.2b6) |
+| IIfx | 1.2b3 | 32 KB (its built-in cache), 1.86x, 40 MHz |
+| IIsi (20 MHz), Bolle's adapter + DayStar FastCache | 1.2b6 | 196,922 / 375,311 us in 32-bit mode, 196,989 / 375,646 us in 24-bit mode, 1.91x, 64 KB, cache put back on after the test (slomacuser) |
+| IIsi (25 MHz), Bolle's adapter + DayStar FastCache | 1.2b5 | 156,343 / 297,840 us, 1.91x, 64 KB (slomacuser) |
+| IIsi, no card (25 MHz) | 1.2b4 | no cache, overclock read correctly (Fizzbinn) |
+| IIsi, DayStar adapter + FastCache | 1.2b4 | 64 KB detected; then froze after a click, and the Mac had trouble starting afterwards, cause not known (Fizzbinn) |
+
+The two times are for the same reads with the cache on / off. The IIci's timing and chip tests haven't changed since 1.2b3.
+Since 1.2b6 the IIsi's cache is only switched after a click on **Run Quick Test**; that freeze hasn't been retested.
 
 Version 1.1.7 (2026-12-21) has a new startup icon and touched-up card pictures, and fixes a crash at startup. Up to
 1.1.6 the startup icon used routines that only exist with System 7 and Color QuickDraw without checking for them,
@@ -199,7 +191,7 @@ plus status bits 8-11, most likely one valid bit per longword of a 16-byte line.
 
 ## Install
 
-Download `IIci-Cache-Check-1.1.7.bin` (MacBinary) or `IIci-Cache-Check-1.1.7.dsk` (1.4 MB HFS floppy image)
+Download `IIci-Cache-Check-1.2.bin` (MacBinary) or `IIci-Cache-Check-1.2.dsk` (1.4 MB HFS floppy image)
 from the release, and drop the control panel on the System Folder. No restart needed.
 
 **68000 Macs (Plus, SE, Classic, Portable, PowerBook 100): don't use 1.1.5 or earlier there.** Those versions crash
@@ -208,11 +200,13 @@ restart holding Shift (extensions off) and take IIci Cache Check out of Control 
 needs a 68030 and stops, and the startup icon is skipped. IIci owners don't need to update for this.
 
 **System 6: don't use 1.1.6 or earlier.** Their startup icon stops the Mac at every startup there. To recover,
-restart holding Shift and take IIci Cache Check out of the System Folder. 1.1.7 draws no icon on System 6. The
-panel itself needs System 7.
+restart holding Shift and take IIci Cache Check out of the System Folder. From 1.1.7 no icon is
+drawn on System 6. The panel itself needs System 7.
 
 If the Finder still shows the old black-and-white icon after an update, rebuild the desktop
 (hold Command-Option at startup).
+
+**IIsi with a cache card:** the test there is experimental. Save your work and turn Virtual Memory off first.
 
 ## Build
 
