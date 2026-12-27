@@ -155,7 +155,8 @@ enum { kSlotUnknown = 0, kSlotResponds, kSlotEmpty };
 
 /* How far the IIsi's cache on/off test got (siTest) */
 enum { kSiNotRun = 0, kSiVM, kSiNoCalls, kSiNoReg, kSiStaysOff, kSiNoMove,
-       kSiNotBack, kSiOn, kSiDone };
+       kSiNotBack, kSiOn, kSiDone,
+       kSiNotAsked };           /* only timed so far: Run Quick Test does the rest */
 
 /* HWPriv selectors (IIci Developer Notes, table 4-2) */
 #define kEnableExtCache  4
@@ -192,6 +193,11 @@ typedef struct {
     short siFlush, siOff, siOn;     /* what the three HWPriv calls returned */
     short siCalls;          /* how many were made: 1 flush, 2 + enable, 3 + disable */
     unsigned char rbvBefore, rbvAfter;
+    short siAsked;          /* Run Quick Test was clicked: the cache may be switched */
+    short siFound;          /* the cache before the test, by timing: 1 on, 0 off, -1 unknown */
+    long  siFoundUs;        /* the 8K reads timed before anything was switched */
+    short siBack;           /* calls made to put the cache back: 1 flush, 2 + enable */
+    short siBackFlush, siBackOn;    /* what they returned */
 
     /* speed + main RAM */
     long  ratio100, onUs, offUs;
@@ -1378,7 +1384,11 @@ static void MachineName(long id, unsigned char *out)
    table 13.2). The adapter makes those signals by watching writes to the RBV, as
    Apple suggests (Bolle, 68kMLA, 2026-12-19). It drops CENABLE at reset, so the
    cache is off until something writes bit 0 low, whatever the RBV itself reads.
-   So the cache is switched on first, and afterwards put back as bit 0 read.
+   So memory is timed before anything is switched: that shows whether the cache
+   really was on, and it is put back that way (up to 1.2b5: the way bit 0 read,
+   which could leave a cache on that had been off).
+   From 1.2b6 none of this runs on opening the panel, only on Run Quick Test, and
+   each step is named on screen first: if the Mac freezes, the step is still there.
    The card decodes $52xxxxxx itself, as in a IIci. Nothing is written to it. */
 
 /* RBV port B. The emulator's bit 0 never moves: test builds can fake it. */
@@ -1396,20 +1406,48 @@ static Boolean SiRead(unsigned char *v, short fakeOff)
 #define FAKE_SI_OFF 0                   /* 1 = the cache was off before the test */
 #endif
 
-/* Before the timing: switch the cache on. siTest = kSiOn if bit 0 confirms it. */
-static void StartIIsi(CacheStateH h)
+/* "Step 6 of 9: reading $520F0000", on the line beside the big light. */
+static void SiStep(DialogPtr d, short numItems, short n)
+{
+    static const char *const what[9] = {
+        "timing memory", "turning the cache on", "finding its size", "checking data",
+        "turning the cache off", "reading $520F0000", "reading $52000000",
+        "reading $52800000", "putting the cache back" };
+    Str255 s;
+    PSetC(s, "Step ");
+    PCatNum(s, n);
+    PCatC(s, " of 9: ");
+    PCatC(s, what[n - 1]);
+    DrawVerdict(d, numItems, kItemStatus, s);
+#ifdef FAKE_HANG                        /* emulator test builds: freeze at a step */
+    if (n == FAKE_HANG) for (;;) ;
+#endif
+}
+
+/* Nothing known yet about the IIsi's cache switch, and whether it may be tried. */
+static void ClearIIsi(CacheStateH h)
 {
     long vm = 0;
-    unsigned char v = 0;
 
-    (*h)->extWasOn = (*h)->rbvBit = -1;
+    (*h)->extWasOn = (*h)->rbvBit = (*h)->siFound = -1;
+    (*h)->siFoundUs = 0;
+    (*h)->siBack = 0;
     (*h)->hwSupport = 1;
     (*h)->rbvRead = 0;
     (*h)->slot = (*h)->dataSlot = (*h)->tagSlot = kSlotUnknown;
-
     (*h)->userMode = !(Gestalt(gestaltVMAttr, &vm) == noErr && !(vm & 1));
-    if ((*h)->userMode) { (*h)->siTest = kSiVM; return; }   /* can't read the RBV */
+    (*h)->siTest = (*h)->userMode ? kSiVM : kSiNotAsked;    /* VM: can't read the RBV */
+}
 
+/* Before the timing: switch the cache on. siTest = kSiOn if bit 0 confirms it. */
+static void StartIIsi(CacheStateH h, SweepBuf *b, DialogPtr d, short numItems)
+{
+    unsigned char v = 0;
+    Boolean read;
+
+    SiStep(d, numItems, 1);
+    (*h)->siFoundUs = (long)BestOf((volatile long *)b->p);
+    SiStep(d, numItems, 2);
     if (!SiRead(&v, FAKE_SI_OFF)) { (*h)->siTest = kSiNoReg; return; }
     (*h)->rbvRead = 1;
     (*h)->rbvBefore = (*h)->rbvAfter = (*h)->rbvOff = (*h)->rbvOn = v;
@@ -1423,10 +1461,10 @@ static void StartIIsi(CacheStateH h)
 
     (*h)->siOn = ExtCacheResult(kEnableExtCache);
     (*h)->siCalls = 2;
-    SiRead(&v, 0);
+    read = SiRead(&v, 0);
     (*h)->rbvOn = v;
-    if (v & 1) {                        /* it was off, and stays off */
-        ExtCacheResult(kDisableExtCache);
+    if ((*h)->siOn != 0 || !read || (v & 1)) {      /* not confirmed on */
+        if (!(*h)->extWasOn) ExtCacheResult(kDisableExtCache);
         (*h)->siTest = kSiStaysOff;
         return;
     }
@@ -1434,35 +1472,57 @@ static void StartIIsi(CacheStateH h)
 }
 
 /* After the timing with the cache on: off, time again, probe, put it back. */
-static void FinishIIsi(CacheStateH h, SweepBuf *b)
+static void FinishIIsi(CacheStateH h, SweepBuf *b, DialogPtr d, short numItems)
 {
     unsigned char v = 0;
     unsigned long on, off = 0;
-    Boolean moved;
+    Boolean moved, read;
 
     if ((*h)->siTest != kSiOn) return;
     on = BestOf((volatile long *)b->p);
+    SiStep(d, numItems, 5);
     (*h)->siOff = ExtCacheResult(kDisableExtCache);
     (*h)->siCalls = 3;
-    SiRead(&v, 1);
+    read = SiRead(&v, 1);
     (*h)->rbvOff = v;
-    moved = v & 1;
+    moved = (*h)->siOff == 0 && read && (v & 1);
     if (moved) {
         off = BestOf((volatile long *)b->p);
         (*h)->sweepOffUs = SweepTime(b->p, kSweepMinKB);    /* the graph's baseline */
+#ifdef FAKE_FOUND                       /* emulator test builds: the three timings */
+        on = 100000; off = FAKE_RATIO * 1000UL; (*h)->siFoundUs = FAKE_FOUND;
+#endif
+        /* A clear speed-up: which of the two was the first timing like? That beats
+           the RBV, which an adapter's own reset doesn't change. */
+        if (off * 100UL >= on * (unsigned long)kWorkingRatio)
+            (*h)->siFound = (*h)->extWasOn = (unsigned long)(*h)->siFoundUs < (on + off) / 2;
         /* the same guarded reads as on the IIci, with the cache off */
+        SiStep(d, numItems, 6);
         (*h)->slot     = Run52(SlotProbeFn, 0) < 0 ? kSlotEmpty : kSlotResponds;
+        SiStep(d, numItems, 7);
         (*h)->dataSlot = Run52(DataProbeFn, 0) < 0 ? kSlotEmpty : kSlotResponds;
+        SiStep(d, numItems, 8);
         (*h)->tagSlot  = Run52(TagProbeFn, 0)  < 0 ? kSlotEmpty : kSlotResponds;
 #ifdef FAKE_SILENT                      /* emulator test builds: an empty adapter */
         (*h)->slot = (*h)->dataSlot = (*h)->tagSlot = kSlotEmpty;
 #endif
     }
+    SiStep(d, numItems, 9);
     if ((*h)->extWasOn || !moved) {
-        ExtCacheResult(kFlushExtCache);
-        ExtCacheResult(kEnableExtCache);
-        SiRead(&v, 0);
-        if (v & 1) {
+        /* never on again after a failed flush: it could hold old data */
+        (*h)->siBackFlush = ExtCacheResult(kFlushExtCache);
+#ifdef FAKE_BACK_FLUSH                  /* emulator test builds: that flush fails */
+        (*h)->siBackFlush = FAKE_BACK_FLUSH;
+#endif
+        (*h)->siBack = 1;
+        if ((*h)->siBackFlush == 0) {
+            (*h)->siBackOn = ExtCacheResult(kEnableExtCache);
+            (*h)->siBack = 2;
+        } else {
+            ExtCacheResult(kDisableExtCache);
+        }
+        read = SiRead(&v, (*h)->siBack == 1);
+        if ((*h)->siBack != 2 || (*h)->siBackOn != 0 || !read || (v & 1)) {
             (*h)->rbvAfter = v;
             (*h)->siTest = kSiNotBack;
             (*h)->sweepOffUs = 0;
@@ -1483,8 +1543,9 @@ static void FinishIIsi(CacheStateH h, SweepBuf *b)
    switching (but for the IIsi: StartIIsi), so it is safe on any 68030 Mac,
    with Virtual Memory on or off.
    Not for the 68040: its own 4K data cache would look like the cache sought. */
-static void TimeOtherMac(CacheStateH h)
+static void TimeOtherMac(CacheStateH h, DialogPtr d, short numItems)
 {
+    Boolean si = IIsi(*h), sw;
     long proc = 0;
     CursHandle watch;
     SweepBuf sweep;
@@ -1501,10 +1562,14 @@ static void TimeOtherMac(CacheStateH h)
 #ifdef FAKE_MHZ10                       /* emulator test builds */
     (*h)->mhz10 = FAKE_MHZ10;
 #endif
-    if (IIsi(*h)) StartIIsi(h);             /* cache on */
+    /* A IIsi's cache is switched only after a click on Run Quick Test. */
+    if (si) ClearIIsi(h);
+    sw = si && (*h)->siAsked && (*h)->siTest == kSiNotAsked;
+    if (sw) { StartIIsi(h, &sweep, d, numItems); SiStep(d, numItems, 3); }
     SizeSweep(h, &sweep);
+    if (sw) SiStep(d, numItems, 4);
     (*h)->mainOK = MainRAMTest((volatile long *)sweep.p, kSmallBytes);
-    if (IIsi(*h)) FinishIIsi(h, &sweep);
+    if (sw) FinishIIsi(h, &sweep, d, numItems);
     SweepFree(&sweep);
 #ifdef FAKE_SWEEP                       /* emulator test builds: a cache's timings */
     {
@@ -1520,7 +1585,7 @@ static void TimeOtherMac(CacheStateH h)
     InitCursor();
 }
 
-static void RunTest(CacheStateH h)
+static void RunTest(CacheStateH h, DialogPtr d, short numItems)
 {
     long mach = 0;
     Ptr buf;
@@ -1553,7 +1618,12 @@ static void RunTest(CacheStateH h)
     (*h)->siTest = kSiNotRun;
     (*h)->siFlush = (*h)->siOff = (*h)->siOn = (*h)->siCalls = 0;
 
-    if (mach != gestaltMacIIciType) { TimeOtherMac(h); Verdict(h); return; }
+    if (mach != gestaltMacIIciType) {
+        TimeOtherMac(h, d, numItems);
+        (*h)->siAsked = 0;              /* every run needs its own click */
+        Verdict(h);
+        return;
+    }
 
     /* CPU: a 68040 can only be an accelerator, and must not run the
        68030-only code below (PMOVE, CACR bits). */
@@ -1954,6 +2024,7 @@ static void SiText(CacheState *c, Str255 s)
         case kSiNoMove:   PCatC(s, "Bit 0 did not move"); break;
         case kSiNotBack:  PCatC(s, "Still off: restart"); break;
         case kSiDone:     PCatC(s, "RBV bit 0"); break;
+        case kSiNotAsked: PCatC(s, "Click Run Quick Test"); break;
         default:          PCatC(s, "Not checked"); break;
     }
 }
@@ -1962,7 +2033,8 @@ static long SiColor(CacheState *c)
 {
     return c->siTest == kSiDone    ? greenColor
          : c->siTest == kSiNotBack ? redColor
-         : c->siTest == kSiVM || c->siTest == kSiNotRun ? whiteColor : yellowColor;
+         : c->siTest == kSiVM || c->siTest == kSiNotRun ||
+           c->siTest == kSiNotAsked ? whiteColor : yellowColor;
 }
 
 /* Rows are "Label\tValue": the label is drawn at the left, the value
@@ -2339,6 +2411,7 @@ static void QuickVerdictText(CacheState *c, Str255 s)
             else if (SiTimed(c) && c->ratio100 >= kWorkingRatio) PSetC(s, "Cache is working");
             else if (c->sizeKB > 0) { PSetC(s, "Cache seen by timing: "); PCatNum(s, c->sizeKB); PCatC(s, " KB"); }
             else if (c->sizeKB == kStepUnclear) PSetC(s, "Timing unclear: run the test again");
+            else if (c->siTest == kSiNotAsked) PSetC(s, "No cache seen yet: Run Quick Test");
             else                    PSetC(s, "No cache seen");
             break;
         case kNoMemory:     PSetC(s, "Not enough memory to test"); break;
@@ -3221,9 +3294,9 @@ static void OtherMacHelp(CacheState *c, short sec, short row, Str255 what, Str25
 {
     advice[0] = 0;
     if (IIsi(c) && sec == 0 && row == 0)
-        PSetC(what, "The model the System reports. A IIsi takes a IIci cache card only through an adapter, so this test is experimental: it times memory and, if it can, switches the cache on and off with Apple's own System calls. It doesn't write to a card.");
+        PSetC(what, "The model the System reports. A IIsi takes a IIci cache card through an adapter, so this is experimental. Opening the panel only times memory. Run Quick Test also switches the cache with Apple's System calls. Nothing is written to a card.");
     else if (IIsi(c) && ((sec == 0 && row == 3) || (sec == 1 && row == 2)))
-        PSetC(what, "Apple's System calls switch the cache through bit 0 of the RBV chip; on a IIsi the adapter acts on it. This test turns the cache on, then puts it back as it was. If it was off, something has to turn it on at startup.");
+        PSetC(what, "Apple's System calls switch the cache through bit 0 of the RBV chip; on a IIsi the adapter acts on it. Run Quick Test turns the cache on and off, then puts it back as timing found it. If it was off, something has to turn it on at startup.");
     else if (SiTimed(c) && sec == 1 && row < 2)
         PSetC(what, row == 0 ? "Apple set aside two addresses for testing a cache card: its data and its tags. Both were read, never written. Some cards don't answer there."
                              : "An address DayStar's software reads to find its cards. It was read, never written. Apple's card doesn't answer there.");
@@ -3500,7 +3573,16 @@ static void CopyReport(CacheStateH h, DialogPtr d, short numItems)
         if (c.siCalls > 0) PCatNum(s, c.siFlush); else PCatC(s, "not called");
         if (c.siCalls > 1) { PCatC(s, ", enable "); PCatNum(s, c.siOn); }
         if (c.siCalls > 2) { PCatC(s, ", disable "); PCatNum(s, c.siOff); }
+        if (c.siBack > 0)  { PCatC(s, "; put back: flush "); PCatNum(s, c.siBackFlush); }
+        if (c.siBack > 1)  { PCatC(s, ", enable "); PCatNum(s, c.siBackOn); }
         RAddP(buf, &n, s); RLine(buf, &n);
+        if (c.siFoundUs) {
+            PSetC(s, "  Cache before the test: ");
+            PCatC(s, c.siFound < 0 ? "can't tell" : c.siFound ? "ON" : "OFF");
+            PCatC(s, " by timing ("); PCatNum(s, c.siFoundUs); PCatC(s, " us)");
+            if (c.rbvRead) PCatC(s, (c.rbvBefore & 1) ? ", register said off" : ", register said on");
+            RAddP(buf, &n, s); RLine(buf, &n);
+        }
     }
     /* register values only if the register really was read */
     PSetC(s, "  RBV port B");
@@ -3518,6 +3600,7 @@ static void CopyReport(CacheStateH h, DialogPtr d, short numItems)
         PCatC(s, " unavailable");
         if (TimingOnly(&c) && !IIsi(&c)) PCatC(s, " (IIci only)");
         else if (c.userMode)   PCatC(s, " (VM on)");
+        else if (c.siTest == kSiNotAsked) PCatC(s, " (click Run Quick Test first)");
         else if (!c.hwSupport) PCatC(s, " (System lacks the cache calls)");
     }
     RAddP(buf, &n, s); RLine(buf, &n);
@@ -3701,6 +3784,7 @@ pascal long CacheCdevMain(short message, short item, short numItems,
             } else if (item - numItems == kItemTest) {   /* Run ... Test(s) */
                 (*h)->state = kNotTested;
                 (*h)->card = kCardNotRun;        /* old chip results don't outlive a new run */
+                (*h)->siAsked = 1;               /* IIsi: the cache may be switched now */
                 if ((*h)->advanced) {            /* both tests */
                     /* Option-click: the chip tests 128 times (MacTest Pro's count) */
                     (*h)->extended = ((theEvent && (theEvent->modifiers & optionKey)) || OptionDown()) ? 1 : 0;
@@ -3716,7 +3800,7 @@ pascal long CacheCdevMain(short message, short item, short numItems,
             UpdateRunTitle(cpDialog, numItems, h, theEvent);
             if ((*h)->pending) {
                 (*h)->pending = 0;
-                RunTest(h);
+                RunTest(h, cpDialog, numItems);
                 ShowResults(cpDialog, numItems, h);
 #ifdef ABOUT_ON_OPEN            /* emulator test builds only */
                 ShowAbout();
@@ -3725,7 +3809,7 @@ pascal long CacheCdevMain(short message, short item, short numItems,
                 (*h)->cardPending = 1;
 #endif
             } else if ((*h)->cardPending) {
-                RunTest(h);
+                RunTest(h, cpDialog, numItems);
                 if (ChipTestWorthTrying(*h))
                     RunCardTest(h, cpDialog, numItems);
                 (*h)->extended = 0;

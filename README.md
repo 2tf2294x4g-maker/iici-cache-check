@@ -63,13 +63,13 @@ Full details of every line and colour are in [`Read Me.txt`](Read%20Me.txt).
 
 ## Version 1.2 (test version)
 
-1.2b5 is a pre-release. The normal download is 1.1.7.
+1.2b6 is a pre-release. The normal download is 1.1.7.
 
 - **Other 68030 Macs** (IIfx, SE/30, IIx, IIcx...): finds a cache and its size by timing the Mac's own memory. No cache
   hardware is touched.
-- **IIsi with a IIci cache card in an adapter (experimental):** turns the cache on with Apple's documented System calls,
-  times it on and off, reads the card's addresses to name the card, and puts the cache back as it was. Nothing is
-  written to the card. The IIsi's board doesn't wire the RBV's cache bits to the slot, so the adapter has to act on
+- **IIsi with a IIci cache card in an adapter (experimental):** opening the panel only times memory. **Run Quick Test**
+  turns the cache on and off with Apple's documented System calls, times both, reads the card's addresses to name the
+  card, and puts the cache back as it was. Nothing is written to the card. The IIsi's board doesn't wire the RBV's cache bits to the slot, so the adapter has to act on
   them; **Bolle** explained on 68kMLA how that adapter does it.
 - The chip test still runs on a IIci only, and its code is unchanged.
 
@@ -86,6 +86,13 @@ Full details of every line and colour are in [`Read Me.txt`](Read%20Me.txt).
 
 1.2b4 changes only wording from 1.2b3. 1.2b5 adds everything from 1.1.7 (new icons, the System 6 startup fix);
 the tests are the same as in 1.2b4.
+
+1.2b6 changes only the IIsi test:
+- Opening the panel no longer switches the cache or reads the card. That waits for a click on **Run Quick Test**.
+- It times memory before switching anything, to see whether the cache really was on, and puts it back that way. An
+  adapter can turn the cache off at a restart while the Mac's own register still says "on".
+- If the flush fails when the cache is put back, the cache stays off and the panel asks for a restart.
+- Each step is named on screen, so a freeze shows where it happened.
 
 ## The capacity graph
 
