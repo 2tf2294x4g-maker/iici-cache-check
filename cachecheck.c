@@ -79,8 +79,10 @@ enum {
     kItemQDot7   = 42
 };
 #define kSRows 5
-#define kSimpleBottom 168           /* window bottom, simple view (= 'nrct') */
-#define kAdvBottom    394           /* window bottom, advanced view */
+#define kSimpleBottom 168           /* window bottom, simple view */
+#define kAdvBottom    394           /* window bottom, advanced view (= 'nrct') */
+#define kAdvBottomNoFull 296        /* the same on a Mac that isn't a IIci: no Full Test part */
+#define kPanelRight   428           /* window right edge: 'nrct' less the Finder's 2-pixel frame */
 #ifndef kStartAdvanced              /* emulator test builds can open in Advanced */
 #define kStartAdvanced 0
 #endif
@@ -166,6 +168,7 @@ enum { kSiNotRun = 0, kSiVM, kSiNoCalls, kSiNoReg, kSiStaysOff, kSiNoMove,
 typedef struct {
     short state, pending, cardPending;
     short advanced;         /* 0 = simple view, 1 = details */
+    short upBy, upTop;      /* Advanced moved the window up this far, to this height (SetView) */
     long  machType;
     unsigned char machName[64];   /* from the System's model-name list */
     long  mhz10;            /* measured CPU clock x10 */
@@ -1822,6 +1825,11 @@ static void CardTitle(CacheState *c, Str255 cap, Str255 s)
     if (c->state == kNotTested || c->state == kNotIIci) {
         PSetC(cap, "Macintosh IIci");
         PSetC(s, "IIci Cache Check");
+    } else if (c->pick) {               /* named by the owner, on any Mac tested */
+        PSetC(cap, !TimingOnly(c) ? "Selected card:"
+                   : IIsi(c)      ? "Selected card (experimental IIsi test):"
+                                  : "Selected card (memory timing only):");
+        PSetC(s, PickName(c->pick));
     } else if (SiTimed(c)) {
         PSetC(cap, icon == kIconUnknown || icon == kIconNoCard
                    ? "IIsi (experimental):" : "IIsi (experimental), likely card:");
@@ -1831,9 +1839,6 @@ static void CardTitle(CacheState *c, Str255 cap, Str255 s)
         PSetC(cap, IIsi(c) ? "Not a IIci: experimental IIsi test" : "Not a IIci: memory timing only");
         if (c->machName[0]) BlockMove(c->machName, s, c->machName[0] + 1);
         else PSetC(s, "Unknown model");
-    } else if (c->pick) {
-        PSetC(cap, "Selected card:");
-        PSetC(s, PickName(c->pick));
     } else if (icon == kIconNoCard) {
         PSetC(s, "No card detected");
     } else if (icon != kIconUnknown) {
@@ -1854,13 +1859,14 @@ static void CardMenu(DialogPtr d, short numItems, CacheStateH h)
     Str255 s;
     long choice;
 
-    if ((*h)->state == kNotIIci || TimingOnly(*h)) return;  /* no cache slot to name */
+    if ((*h)->state == kNotIIci) return;    /* nothing is tested on this Mac */
     m = NewMenu(kCardMenuID, (ConstStringPtr)"\p");
     if (!m) return;
 
     PSetC(s, "Automatic: ");
     i = CardIcon(*h);
-    PCatC(s, i == kIconUnknown ? "not identified" : CardIconName(i));
+    PCatC(s, i == kIconUnknown || i == kIconCrossed || i == kIconPanel
+             ? "not identified" : CardIconName(i));
     /* AppendMenu reads "(" and "/" as commands; SetMenuItemText doesn't */
     AppendMenu(m, (ConstStringPtr)"\px");
     SetMenuItemText(m, 1, s);
@@ -2636,12 +2642,40 @@ static void SimpleRows(CacheState *c, Str255 txt[kSRows], long dot[kSRows])
     }
 }
 
+/* How far up a window this high, now at 'top', has to go to fit its screen
+   (0 if it fits). It never goes up under the menu bar. */
+static short MoveUpBy(DialogPtr d, short top, short height)
+{
+    Rect g = d->portRect;
+    GDHandle gd;
+    short room, least;
+
+    LocalToGlobal((Point *)&g.top);
+    LocalToGlobal((Point *)&g.bottom);
+    gd = GetMaxDevice(&g);
+    if (!gd) return 0;
+    g = (**gd).gdRect;
+#ifdef FAKE_SCREEN_H            /* emulator test builds: a shorter screen */
+    g.bottom = g.top + FAKE_SCREEN_H;
+#endif
+    least = g.top + 20 + (gd == GetMainDevice() ? GetMBarHeight() : 0);   /* title bar */
+    room = g.bottom - 3 - height;                       /* 3: frame and shadow */
+    if (room < least) room = least;
+    return top > room ? top - room : 0;
+}
+
 /* Simple view = the window down to kSimpleBottom; Advanced grows it
-   downward to show the Quick Check rows and the Full Test. */
+   downward to show the Quick Check rows and, on a IIci, the Full Test (no
+   other Mac can run it, and without it the view fits an SE/30's screen).
+   If the window is too low for that it moves up, and back again for Simple. */
 static void SetView(DialogPtr d, short numItems, CacheStateH h, short adv)
 {
     short type; Handle ih; Rect r;
     GrafPtr savePort;
+    Point p;
+    short bottom = !adv ? kSimpleBottom
+                 : (*h)->machType && (*h)->machType != gestaltMacIIciType ? kAdvBottomNoFull
+                 : kAdvBottom;
 
     (*h)->advanced = adv;
     GetDialogItem(d, numItems + kItemView, &type, &ih, &r);
@@ -2651,8 +2685,21 @@ static void SetView(DialogPtr d, short numItems, CacheStateH h, short adv)
     GetPort(&savePort);
     SetPort(d);
     r = d->portRect;
-    SizeWindow(d, r.right - r.left,
-               (adv ? kAdvBottom : kSimpleBottom) - r.top, true);
+    /* On a screen too short for the full 'nrct' height (SE/30, 512x384) the Finder
+       opens a wider window with a grey strip on the right: trim it (new in 1.2b8). */
+    if (r.right > kPanelRight) r.right = kPanelRight;
+    p.h = r.left; p.v = r.top;
+    LocalToGlobal(&p);
+    if (adv) {
+        (*h)->upBy = MoveUpBy(d, p.v, bottom - r.top);
+        (*h)->upTop = p.v - (*h)->upBy;
+        if ((*h)->upBy) MoveWindow(d, p.h, (*h)->upTop, false);
+    }
+    SizeWindow(d, r.right - r.left, bottom - r.top, true);
+    if (!adv && (*h)->upBy) {           /* back down, unless it was moved since */
+        if (p.v == (*h)->upTop) MoveWindow(d, p.h, p.v + (*h)->upBy, false);
+        (*h)->upBy = 0;
+    }
     SetPort(savePort);
 }
 
@@ -2718,7 +2765,7 @@ static void DrawLights(DialogPtr d, short numItems, CacheStateH h)
         if (in) DisposeRgn(in);
         if (out) DisposeRgn(out);
         PlotIconID(&r, atNone, ttNone, icon);
-        if (c.state != kNotIIci && !TimingOnly(&c)) {   /* small triangle: there is a menu here */
+        if (c.state != kNotIIci) {      /* small triangle: there is a menu here */
             short x = (r.left + r.right) / 2, k;
             for (k = 0; k < 4; k++) {
                 MoveTo(x - 4 + k, r.bottom + 2 + k);
@@ -3836,6 +3883,11 @@ pascal long CacheCdevMain(short message, short item, short numItems,
             break;
 
         case closeDev:
+            /* If the window was moved, the Finder now saves its place and size in our
+               file. The Advanced window is taller than an SE/30's screen, and with
+               that saved the Finder can't open the panel again (error -192). So it
+               always closes at the simple size (new in 1.2b7). */
+            if ((*h)->advanced) SetView(cpDialog, numItems, h, 0);
             DisposeHandle((Handle)h);
             return 0;
     }

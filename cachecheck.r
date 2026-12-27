@@ -195,7 +195,7 @@ resource 'STR ' (-4064) {
 };
 
 resource 'vers' (1) {
-    0x01, 0x20, beta, 0x06, verUS,
-    "1.2b6",
-    "1.2b6, tests IIci cache cards"
+    0x01, 0x20, beta, 0x10, verUS,
+    "1.2b10",
+    "1.2b10, tests IIci cache cards"
 };

@@ -1,4 +1,4 @@
-IIci Cache Check 1.2b6 (test version)
+IIci Cache Check 1.2b10 (test version)
 ======================
 A control panel for the Macintosh IIci: is there something in the cache slot, is it speeding the Mac up, how big is its cache, and are its memory chips healthy?
 Works with the Apple IIci Cache Card, and recognises accelerators such as the DayStar PowerCache (P31).
@@ -29,6 +29,14 @@ OTHER MACS (new in 1.2)
    Needs Virtual Memory off.
    Each step is named beside the big light. If the Mac freezes, note the step or take a photo of it.
  - The chip test that writes to a card only ever runs on a IIci.
+ - On a Mac that isn't a IIci the Advanced view leaves out the Full Test part, which can't run there, so
+   it fits an SE/30's screen. If the window sits too low it moves up while Advanced is open. On a IIci
+   with a 512x384 screen the bottom of the Advanced view is still cut off.
+ - The panel doesn't guess the card's name on a Mac that isn't a IIci or IIsi, but you can pick it: click the
+   picture (new in 1.2b10).
+ - Small screens (SE/30, or 512x384): up to 1.2b6 the panel could stop opening there, with error -192,
+   after its window was moved and closed in the Advanced view. 1.2b7 fixes that. If a copy gives the
+   error, throw it away and copy the panel again.
  - 68020 and 68040 Macs: the panel says "This Mac is not a IIci" and tests nothing.
 
 68000 MACS (Plus, SE, Classic, Portable, PowerBook 100)
@@ -192,6 +200,13 @@ READING THEM TOGETHER
  - Empty slot: top yellow "No working cache" (no response, no speed-up). A card too dead to answer looks
    the same, so try reseating it, or another card.
  - DayStar P31: blue Processor line, top green if its cache speeds things up; Full Test not applicable.
+
+TESTED, version 1.2 (test versions), on real Macs:
+ - SE/30 with Bolle's adapter, DayStar PowerCache P31 and ROM-inator II, System 7.5.5: 50 MHz, 32 KB by
+   timing (1.2b7); picking the card and the Advanced view checked with 1.2b10;
+ - 20 MHz IIsi with Bolle's adapter and a DayStar FastCache, System 7.5.3: 1.91x, 64 KB, in 24-bit and
+   32-bit mode (1.2b6, slomacuser).
+The README on GitHub has the full table.
 
 TESTED, version 1.1.7 (new icons; fixes the startup crash on System 6): on a real IIci with the
 DayStar P31, System 7.0.1 (2026-12-21), and in emulation on a IIci with System 6.0.8, 7.0.1 and 7.5.5

@@ -63,7 +63,7 @@ Full details of every line and colour are in [`Read Me.txt`](Read%20Me.txt).
 
 ## Version 1.2 (test version)
 
-1.2b6 is a pre-release. The normal download is 1.1.7.
+1.2b10 is a test version. The normal download is 1.1.7.
 
 - **Other 68030 Macs** (IIfx, SE/30, IIx, IIcx...): finds a cache and its size by timing the Mac's own memory. No cache
   hardware is touched.
@@ -79,6 +79,8 @@ Full details of every line and colour are in [`Read Me.txt`](Read%20Me.txt).
 | IIci, DayStar PowerCache P31 | 1.2b3 | 88,868 / 208,904 us, 2.35x, 32 KB, 50 MHz |
 | IIci, empty slot | 1.2b4 | 299,397 / 299,881 us, 1.00x, no card detected |
 | IIfx | 1.2b3 | 32 KB (its built-in cache), 1.86x, 40 MHz |
+| SE/30, Bolle's adapter + DayStar PowerCache P31, ROM-inator II | 1.2b7 | 50 MHz, 32 KB found by timing. 128K of reads: 22.8 ms inside the cache, 72.3 ms past it (3.17x), 56.5 ms with PowerCache off (1.2b6). 1.2b10 also runs on this Mac |
+| IIsi (20 MHz), Bolle's adapter + DayStar FastCache | 1.2b6 | 196,922 / 375,311 us in 32-bit mode, 196,989 / 375,646 us in 24-bit mode, 1.91x, 64 KB, cache put back on after the test (slomacuser) |
 | IIsi (20 MHz), Bolle's adapter + DayStar FastCache | 1.2b5 | 197,272 / 374,996 us, 1.90x, 64 KB, 32-bit mode; 1.91x on a second run (slomacuser) |
 | IIsi (25 MHz), Bolle's adapter + DayStar FastCache | 1.2b5 | 156,343 / 297,840 us, 1.91x, 64 KB (slomacuser) |
 | IIsi, no card (25 MHz) | 1.2b4 | no cache, overclock read correctly (Fizzbinn) |
@@ -93,6 +95,19 @@ the tests are the same as in 1.2b4.
   adapter can turn the cache off at a restart while the Mac's own register still says "on".
 - If the flush fails when the cache is put back, the cache stays off and the panel asks for a restart.
 - Each step is named on screen, so a freeze shows where it happened.
+
+1.2b7 fixes error -192 on small screens (SE/30, or 512x384): the panel wouldn't open again after its window was
+moved and then closed in the Advanced view. The tests are the same as in 1.2b6. A copy that already gives the error
+has to be replaced with a fresh one.
+
+1.2b8 removes the empty grey strip on the right of the window on the same small screens. The tests are unchanged.
+
+1.2b9 makes the Advanced view fit an SE/30's screen. On a Mac that isn't a IIci it no longer shows the Full Test part,
+which can't run there, and a window that sits too low moves up while Advanced is open. The tests are unchanged. On a
+IIci with a 512x384 screen the bottom of the Advanced view is still cut off.
+
+1.2b10 lets you name your card on any 68030 Mac: click the picture and pick it from the menu, as on a IIci. Before, the
+menu was missing on other Macs. The panel still doesn't guess the card there, and the tests are unchanged.
 
 ## The capacity graph
 
