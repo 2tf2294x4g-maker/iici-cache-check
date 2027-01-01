@@ -3,7 +3,7 @@
    The panel adds the colour summary line at the end. Topics: see RowTopic(). Entries 23/24 explain the two big lights. */
 resource 'STR#' (-4062) {
     {
-        "The model and Gestalt machine ID the System reports. The panel tests only the Macintosh IIci (ID 11); on any other Mac it tests nothing.",
+        "The model and Gestalt machine ID the System reports. The full tests are for the Macintosh IIci (ID 11). On other 68030 Macs the panel times memory, and on a IIsi it can also switch the cache on and off.",
         "Not a IIci: nothing is tested, so every other row stays empty.",
         "The CPU type and its clock, measured with a timed loop. A stock IIci is a 68030 at 25 MHz. A faster clock or a 68040 suggests an accelerator in the cache slot.",
         "A faster clock or a 68040 suggests an accelerator. Its own cache takes the place of a cache card, so Apple's chip test does not apply to it.",

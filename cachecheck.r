@@ -104,7 +104,8 @@ resource 'DITL' (-4064) {
         /* 39 its dot              */ {266, 104, 276, 114}, UserItem { enabled },
         /* 40 Copy Report          */ {142, 123, 162, 211}, Button { enabled, "Copy Report" },
         /* 41 7th Quick Check row  */ {278, 120, 292, 425}, UserItem { enabled },
-        /* 42 its dot              */ {280, 104, 290, 114}, UserItem { enabled }
+        /* 42 its dot              */ {280, 104, 290, 114}, UserItem { enabled },
+        /* 43 scroll bar (SetView) */ {0, 0, 0, 0}, UserItem { enabled }
     }
 };
 
@@ -195,7 +196,7 @@ resource 'STR ' (-4064) {
 };
 
 resource 'vers' (1) {
-    0x01, 0x20, release, 0x00, verUS,
-    "1.2",
-    "1.2, tests IIci cache cards"
+    0x01, 0x21, release, 0x00, verUS,
+    "1.2.1",
+    "1.2.1, tests IIci cache cards"
 };

@@ -76,13 +76,16 @@ enum {
     kItemQDot6   = 39,
     kItemReport  = 40,      /* "Copy Report" button (added in 1.1.2) */
     kItemQRow7   = 41,      /* 7th Quick Check row (added in 1.1.4) */
-    kItemQDot7   = 42
+    kItemQDot7   = 42,
+    kItemScroll  = 43       /* scroll bar area, Advanced on a short screen (added in 1.2.1) */
 };
 #define kSRows 5
 #define kSimpleBottom 168           /* window bottom, simple view */
 #define kAdvBottom    394           /* window bottom, advanced view (= 'nrct') */
-#define kAdvBottomNoFull 296        /* the same on a Mac that isn't a IIci: no Full Test part */
 #define kPanelRight   428           /* window right edge: 'nrct' less the Finder's 2-pixel frame */
+#define kPaneTop      172           /* the part of Advanced below the buttons, which can scroll */
+#define kItemRight    425           /* right edge of the rows... */
+#define kItemRightBar 409           /* ...and beside the scroll bar */
 #ifndef kStartAdvanced              /* emulator test builds can open in Advanced */
 #define kStartAdvanced 0
 #endif
@@ -169,6 +172,8 @@ typedef struct {
     short state, pending, cardPending;
     short advanced;         /* 0 = simple view, 1 = details */
     short upBy, upTop;      /* Advanced moved the window up this far, to this height (SetView) */
+    ControlHandle bar;      /* scroll bar: only in Advanced, when the screen is too short for it */
+    short scrolled;         /* how far the part below the buttons is scrolled, in rows */
     long  machType;
     unsigned char machName[64];   /* from the System's model-name list */
     long  mhz10;            /* measured CPU clock x10 */
@@ -224,10 +229,11 @@ typedef struct {
     short cacheLeftOff;     /* flush failed after the chip test: cache kept OFF */
     short offResult;        /* DisableExtCache's D0 before the chip test */
     short offRBV;           /* RBV port B read after it (-1 = not read) */
-    short hintCut;          /* not a IIci: the Option hint was taken off */
+    short hintCut;          /* the chip test can't run here: the Option hint was taken off */
     short extended;         /* Option-click Run All Tests: repeat the chip tests */
     short passesDone;       /* chip-test passes completed (1 normally) */
     short failPass;         /* pass that failed (0 = none) */
+    long extEnd;            /* when the last extended run ended, in ticks (0 = none) */
     short extStopped;       /* extended run stopped by a click */
     short optShown;         /* the Run button's title: 0 quick, 1 all, 2 x128 */
     short pick;             /* card named by the owner: 0 = automatic, else an
@@ -236,6 +242,7 @@ typedef struct {
 
 static void MacLine(CacheState *c, Str255 s, short width);
 static void DrawVerdict(DialogPtr d, short numItems, short item, Str255 s);
+static void DrawLights(DialogPtr d, short numItems, CacheStateH h);
 static Boolean IgnoresSwitch(CacheState *c);
 
 /* Timing only: on any other 68030 Mac the panel times reads of its own
@@ -827,6 +834,7 @@ typedef struct {
     long failOff;
     unsigned long failGot, failWant;
     short failTest;
+    short step;                 /* extended test: which step of the pass */
 } CardTest;
 
 #define AT(base, off) (*(volatile unsigned long *)((volatile char *)(base) + (off)))
@@ -879,16 +887,16 @@ static Boolean Mismatch(CardTest *t, short test, long off, unsigned long got,
     return false;
 }
 
-/* Pattern test; returns false and fills failOff/got/want on a mismatch. */
+/* Pattern test, patterns from..to-1 of 6; returns false and fills failOff/got/want on a mismatch. */
 static Boolean PatternTest(volatile unsigned long *base, long stride, long span,
-                           unsigned long mask, CardTest *t)
+                           unsigned long mask, CardTest *t, short from, short to)
 {
     static const unsigned long pats[4] = {
         0x00000000UL, 0xFFFFFFFFUL, 0xAAAAAAAAUL, 0x55555555UL };
     long n = span / stride, i;
     short p;
 
-    for (p = 0; p < 6; p++) {
+    for (p = from; p < to; p++) {
         for (i = 0; i < n; i++) {
             unsigned long v = p < 4 ? pats[p]
                             : (0x5A5AA5A5UL ^ (unsigned long)(i * 0x9E3779B1UL));
@@ -911,9 +919,9 @@ static Boolean PatternTest(volatile unsigned long *base, long stride, long span,
 /* Mod-3 test, as Apple's MacTest Pro runs on the IIci cache card (through
    the ROM's memory tests): every third cell holds the same value of the
    three-step pattern below, so each cell differs from both neighbours. All
-   three phases are written and checked, bottom-up or top-down. */
+   three phases are written and checked, bottom-up or top-down (here: from..to-1). */
 static Boolean Mod3Test(volatile unsigned long *base, long stride, long span,
-                        unsigned long mask, CardTest *t, Boolean down)
+                        unsigned long mask, CardTest *t, Boolean down, short from, short to)
 {
     static const unsigned long pat[3] = {
         0x6DB6DB6DUL, 0xB6DB6DB6UL, 0xDB6DB6DBUL };
@@ -922,7 +930,7 @@ static Boolean Mod3Test(volatile unsigned long *base, long stride, long span,
 
     /* r = (i + ph) % 3, kept by counting (no divide per cell: this runs
        with interrupts off) */
-    for (ph = 0; ph < 3; ph++) {
+    for (ph = from; ph < to; ph++) {
         short r0 = (short)((down ? (n - 1) % 3 : 0) + ph) % 3, r, pass;
         for (pass = 0; pass < 2; pass++) {
             r = r0;
@@ -972,9 +980,9 @@ static Boolean MarchTest(volatile unsigned long *base, long stride, long span,
 static Boolean ChipTests(volatile unsigned long *base, long stride, long span,
                          unsigned long mask, CardTest *t)
 {
-    return PatternTest(base, stride, span, mask, t) &&
-           Mod3Test(base, stride, span, mask, t, false) &&
-           Mod3Test(base, stride, span, mask, t, true) &&
+    return PatternTest(base, stride, span, mask, t, 0, 6) &&
+           Mod3Test(base, stride, span, mask, t, false, 0, 3) &&
+           Mod3Test(base, stride, span, mask, t, true, 0, 3) &&
            MarchTest(base, stride, span, mask, t);
 }
 
@@ -1038,14 +1046,30 @@ static long CardTestFn(void *p)
 /* Extended test (Option-click Run All Tests): repeat every chip test on the
    layout the first pass learned, like MacTest Pro's 128 passes. */
 #define kExtPasses 128
+/* One pass is the same tests in the same order, cut into steps so that interrupts
+   come back on often: in one piece a pass held up the mouse for over a second
+   (up to 1.2). Every step writes what it then reads, so nothing has to survive
+   from one step to the next; the March test can't be cut. */
+#define kExtSteps 16
 static long CardRepeatFn(void *p)
 {
     CardTest *t = (CardTest *)p;
-    if (!ChipTests(kCardData, t->dStride, t->dSpan, t->dMask, t)) {
-        t->result = kCardDataFail; return 0;
-    }
-    if (!ChipTests(kCardTag, t->tStride, t->tSpan, t->tMask, t)) {
-        t->result = kCardTagFail; return 0;
+    short s = t->step;
+    Boolean ok;
+    if (s < 13) {                                   /* data chips */
+        volatile unsigned long *d = kCardData;
+        ok = s < 6  ? PatternTest(d, t->dStride, t->dSpan, t->dMask, t, s, s + 1)
+           : s < 9  ? Mod3Test(d, t->dStride, t->dSpan, t->dMask, t, false, s - 6, s - 5)
+           : s < 12 ? Mod3Test(d, t->dStride, t->dSpan, t->dMask, t, true, s - 9, s - 8)
+           :          MarchTest(d, t->dStride, t->dSpan, t->dMask, t);
+        if (!ok) t->result = kCardDataFail;
+    } else {                                        /* tag chips: a quarter of the cells */
+        volatile unsigned long *g = kCardTag;
+        ok = s == 13 ? PatternTest(g, t->tStride, t->tSpan, t->tMask, t, 0, 6)
+           : s == 14 ? Mod3Test(g, t->tStride, t->tSpan, t->tMask, t, false, 0, 3) &&
+                       Mod3Test(g, t->tStride, t->tSpan, t->tMask, t, true, 0, 3)
+           :           MarchTest(g, t->tStride, t->tSpan, t->tMask, t);
+        if (!ok) t->result = kCardTagFail;
     }
     return 0;
 }
@@ -1068,6 +1092,19 @@ static Boolean CacheReadsOff(CacheStateH h)
     if (ReadRBV(&pb) < 0) return false;
     (*h)->offRBV = pb;
     return (pb & (1 << bit)) == ((*h)->rbvOff & (1 << bit));
+}
+
+/* Was the mouse clicked during the extended test? A quick click can be over before
+   Button() sees it, but it still arrives in the event queue. (Up to 1.2 only Button()
+   was asked: a quick click didn't stop the test, and afterwards the Finder handed it
+   to the button under it, which started the test again.) The short wait lets the
+   mouse report in. */
+static Boolean ClickedToStop(void)
+{
+    EventRecord e;
+    unsigned long ticks;
+    Delay(2, (void *)&ticks);
+    return Button() || OSEventAvail(mDownMask, &e);
 }
 
 static void RunCardTest(CacheStateH h, DialogPtr d, short numItems)
@@ -1133,27 +1170,29 @@ static void RunCardTest(CacheStateH h, DialogPtr d, short numItems)
         t.result = kCardBusError;
     (*h)->passesDone = 1;
 
-    /* Extended: more passes. Each pass runs with interrupts off (well under
-       a second); between passes they come back on, so the clock and mouse
-       keep going. The caches stay off throughout. A click stops it. */
+    /* Extended: more passes. Each step runs with interrupts off (a fraction of
+       a second); between steps they come back on, so the clock and mouse keep
+       going. The caches stay off throughout. A click stops it. */
     if ((*h)->extended && (t.result == kCardPass || t.result == kCardPassTagUnknown)) {
         short keep = t.result, pass;
+        FlushEvents(mDownMask | mUpMask, 0);    /* the second half of a double-click */
         for (pass = 2; pass <= kExtPasses; pass++) {
             Str255 m;
             PSetC(m, "Extended test: pass ");
             PCatNum(m, pass);
             PCatC(m, " of 128 - click to stop");
             DrawVerdict(d, numItems, kItemStatus2, m);
-            if (Button()) {
-                (*h)->extStopped = 1;
-                while (Button()) ;
-                FlushEvents(mDownMask | mUpMask, 0);
-                break;
+            for (t.step = 0; t.step < kExtSteps; t.step++) {
+                if (ClickedToStop()) { (*h)->extStopped = 1; break; }
+                if (Run52(CardRepeatFn, &t) < 0) t.result = kCardBusError;
+                if (t.result != keep) { (*h)->failPass = pass; break; }
             }
-            if (Run52(CardRepeatFn, &t) < 0) t.result = kCardBusError;
-            if (t.result != keep) { (*h)->failPass = pass; break; }
+            if (t.step < kExtSteps) break;
             (*h)->passesDone = pass;
         }
+        while (Button()) ;
+        FlushEvents(mDownMask | mUpMask, 0);
+        (*h)->extEnd = TickCount();             /* see kItemTest in hitDev */
     }
 
     {
@@ -1226,6 +1265,14 @@ static Boolean ChipTestWorthTrying(CacheState *c)
 {
     return c->machType == gestaltMacIIciType && c->is030 && !c->accel &&
            (!AllSilent(c) || c->ratio100 >= kWorkingRatio);
+}
+
+/* May the Run button offer the chip test? Only where a click would really start it:
+   not with Virtual Memory on, or with the cache left off after a failed flush. */
+static Boolean ChipTestOffered(CacheState *c)
+{
+    return ChipTestWorthTrying(c) && !c->userMode &&
+           !c->cacheLeftOff && c->state != kLockedOff;
 }
 
 /* A cache card is there but doesn't do its job: a fault, not just unclear.
@@ -1649,6 +1696,9 @@ static void RunTest(CacheStateH h, DialogPtr d, short numItems)
     {
         long vm = 0;
         (*h)->userMode = !(Gestalt(gestaltVMAttr, &vm) == noErr && !(vm & 1));
+#ifdef FAKE_VM                          /* emulator test builds: as if VM were on */
+        (*h)->userMode = 1;
+#endif
     }
 
     /* After a failed flush the cache stays off until restart: no switching,
@@ -1692,6 +1742,9 @@ static void RunTest(CacheStateH h, DialogPtr d, short numItems)
     if (!(*h)->userMode) {
         (*h)->dataSlot = Run52(DataProbeFn, 0) < 0 ? kSlotEmpty : kSlotResponds;
         (*h)->tagSlot  = Run52(TagProbeFn, 0)  < 0 ? kSlotEmpty : kSlotResponds;
+#ifdef FAKE_EMPTY                       /* emulator test builds: an empty slot */
+        (*h)->slot = (*h)->dataSlot = (*h)->tagSlot = kSlotEmpty;
+#endif
     }
     if ((*h)->extWasOn != 0) { ExtCache(kFlushExtCache); ExtCache(kEnableExtCache); }
 
@@ -2324,6 +2377,11 @@ static void FullRows(CacheState *c, Str255 txt[kFRows], long dot[kFRows])
             }
             break;
         default:
+            if (c->state == kNotIIci || TimingOnly(c)) {
+                PSetC(txt[0], "Data SRAM (cached data)\tNot run (IIci only)");
+                PSetC(txt[1], "Tag SRAM (cache addresses)\tNot run (IIci only)");
+                break;
+            }
             if (c->userMode && FullVerdict(c) == kFullNotRun) {     /* as kCardSkippedVM */
                 PSetC(txt[0], "Open the Memory control panel, turn off Virtual Memory");
                 PSetC(txt[1], "and restart your Macintosh.");
@@ -2397,7 +2455,7 @@ static void DrawRow(DialogPtr d, short numItems, short item, Str255 s)
     BlockMove(s + 1, lab + 1, lab[0]);
     val[0] = s[0] - k;
     BlockMove(s + k + 1, val + 1, val[0]);
-    TruncString((r.right - r.left) * 2 / 3, val, 0 /* truncEnd */);
+    TruncString(203, val, 0 /* truncEnd */);
     w = StringWidth(val);
     MoveTo(r.right - w, y);
     DrawString(val);
@@ -2667,8 +2725,9 @@ static void SimpleRows(CacheState *c, Str255 txt[kSRows], long dot[kSRows])
 }
 
 /* How far up a window this high, now at 'top', has to go to fit its screen
-   (0 if it fits). It never goes up under the menu bar. */
-static short MoveUpBy(DialogPtr d, short top, short height)
+   (0 if it fits). It never goes up under the menu bar. 'fits' gets the greatest
+   height that screen has room for. */
+static short MoveUpBy(DialogPtr d, short top, short height, short *fits)
 {
     Rect g = d->portRect;
     short room, least, bar = GetMBarHeight();
@@ -2677,6 +2736,7 @@ static short MoveUpBy(DialogPtr d, short top, short height)
         GDHandle gd;
         LocalToGlobal((Point *)&g.top);
         LocalToGlobal((Point *)&g.bottom);
+        *fits = height;
         gd = GetMaxDevice(&g);
         if (!gd) return 0;
         g = (**gd).gdRect;
@@ -2687,6 +2747,7 @@ static short MoveUpBy(DialogPtr d, short top, short height)
     g.bottom = g.top + FAKE_SCREEN_H;
 #endif
     least = g.top + 20 + bar;                           /* 20: title bar */
+    *fits = g.bottom - 3 - least;
     room = g.bottom - 3 - height;                       /* 3: frame and shadow */
     if (room < least) room = least;
     return top > room ? top - room : 0;
@@ -2696,13 +2757,116 @@ static short MoveUpBy(DialogPtr d, short top, short height)
    downward to show the Quick Check rows and, on a IIci, the Full Test (no
    other Mac can run it, and without it the view fits an SE/30's screen).
    If the window is too low for that it moves up, and back again for Simple. */
+/* The scroll bar (new in 1.2.1). The Advanced view is 395 high, too tall for an
+   SE/30 or a 512x384 screen. There the window stops at the bottom of the screen, and the part
+   below the buttons scrolls by whole rows: first the heading goes, then a row at a
+   time. Only the items' rectangles move, and everything draws and finds clicks by
+   those. */
+static short PaneShift(short row)       /* pixels up, with this many steps scrolled */
+{
+    return row ? 22 + 14 * (row - 1) : 0;       /* 22: heading, 175 to 194 */
+}
+
+/* Put the items below the buttons where they belong with the view scrolled to 'row'.
+   One scrolled off the top goes far to the right, as HideDialogItem does, so that it
+   can't take a click meant for the buttons. */
+static void PlacePane(DialogPtr d, short numItems, CacheStateH h, short row)
+{
+    short type, i, by = PaneShift((*h)->scrolled) - PaneShift(row);
+    Handle ih; Rect r;
+
+    for (i = kItemQHead; i <= kItemQDot7; i++) {
+        if (i == kItemIcon || i == kItemHelp || i == kItemReport) continue;     /* above */
+        GetDialogItem(d, numItems + i, &type, &ih, &r);
+        if (EmptyRect(&r)) continue;
+        if (r.left > 8192) OffsetRect(&r, -16384, 0);
+        OffsetRect(&r, 0, by);
+        if (r.right == kItemRight || r.right == kItemRightBar)
+            r.right = (*h)->bar ? kItemRightBar : kItemRight;
+        if (row && r.bottom <= kPaneTop) OffsetRect(&r, 16384, 0);
+        SetDialogItem(d, numItems + i, type, ih, &r);
+    }
+    (*h)->scrolled = row;
+}
+
+static void ScrollTo(DialogPtr d, short numItems, CacheStateH h, short row)
+{
+    ControlHandle bar = (*h)->bar;
+    GrafPtr savePort;
+    RgnHandle bare;
+    Rect r;
+    short by;
+
+    if (!bar) return;
+    if (row > GetControlMaximum(bar)) row = GetControlMaximum(bar);
+    if (row < 0) row = 0;
+    by = PaneShift((*h)->scrolled) - PaneShift(row);
+    if (!by) return;
+    bare = NewRgn();
+    if (!bare) return;
+
+    GetPort(&savePort);
+    SetPort(d);
+    SetControlValue(bar, row);
+    PlacePane(d, numItems, h, row);
+    r = d->portRect;
+    r.top = kPaneTop;
+    r.right = (**bar).contrlRect.left;
+    ScrollRect(&r, 0, by, bare);
+    InvalRgn(bare);
+    DisposeRgn(bare);
+    BeginUpdate(d);                         /* draw just the part that came into view */
+    UpdateDialog(d, d->visRgn);
+    DrawLights(d, numItems, h);
+    EndUpdate(d);
+    SetPort(savePort);
+}
+
+/* A click in the scroll bar: follow the mouse until it's let go */
+static void ScrollClick(DialogPtr d, short numItems, CacheStateH h, EventRecord *e)
+{
+    ControlHandle bar = (*h)->bar;
+    GrafPtr savePort;
+    Point p;
+    short part, page, first = 1;
+    unsigned long wait = 0;
+
+    if (!bar) return;
+    GetPort(&savePort);
+    SetPort(d);
+    if (e && e->what == mouseDown) { p = e->where; GlobalToLocal(&p); }
+    else GetMouse(&p);
+    part = TestControl(bar, p);
+    page = (d->portRect.bottom - kPaneTop) / 14 - 1;
+    if (part == inThumb) {
+        if (TrackControl(bar, p, 0))
+            ScrollTo(d, numItems, h, GetControlValue(bar));
+    } else if (part) {
+        do {
+            if (!first) GetMouse(&p);
+            if (TestControl(bar, p) != part) {
+                HiliteControl(bar, 0);
+            } else if (first || TickCount() >= wait) {
+                HiliteControl(bar, part);
+                ScrollTo(d, numItems, h, (*h)->scrolled
+                         + (part == inUpButton ? -1 : part == inDownButton ? 1
+                          : part == inPageUp ? -page : page));
+                wait = TickCount() + (first ? 15 : 6);
+            }
+            first = 0;
+        } while (StillDown());
+        HiliteControl(bar, 0);
+    }
+    SetPort(savePort);
+}
+
 static void SetView(DialogPtr d, short numItems, CacheStateH h, short adv)
 {
     short type; Handle ih; Rect r;
     GrafPtr savePort;
     Point p;
+    short fits, tall = 0;         /* how much of Advanced doesn't fit the screen */
     short bottom = !adv ? kSimpleBottom
-                 : (*h)->machType && (*h)->machType != gestaltMacIIciType ? kAdvBottomNoFull
                  : kAdvBottom;
 
     (*h)->advanced = adv;
@@ -2712,6 +2876,14 @@ static void SetView(DialogPtr d, short numItems, CacheStateH h, short adv)
 
     GetPort(&savePort);
     SetPort(d);
+    if ((*h)->bar) {                    /* back to the top, and no scroll bar */
+        GetDialogItem(d, numItems + kItemScroll, &type, &ih, &r);
+        SetRect(&r, 0, 0, 0, 0);
+        SetDialogItem(d, numItems + kItemScroll, type, ih, &r);
+        DisposeControl((*h)->bar);
+        (*h)->bar = 0;
+        PlacePane(d, numItems, h, 0);
+    }
     r = d->portRect;
     /* On a screen too short for the full 'nrct' height (SE/30, 512x384) the Finder
        opens a wider window with a grey strip on the right: trim it (new in 1.2b8). */
@@ -2719,11 +2891,26 @@ static void SetView(DialogPtr d, short numItems, CacheStateH h, short adv)
     p.h = r.left; p.v = r.top;
     LocalToGlobal(&p);
     if (adv) {
-        (*h)->upBy = MoveUpBy(d, p.v, bottom - r.top);
+        (*h)->upBy = MoveUpBy(d, p.v, bottom - r.top, &fits);
         (*h)->upTop = p.v - (*h)->upBy;
+        tall = bottom - r.top - fits;
+        if (tall > 0) bottom -= tall;
         if ((*h)->upBy) MoveWindow(d, p.h, (*h)->upTop, false);
     }
     SizeWindow(d, r.right - r.left, bottom - r.top, true);
+    if (tall > 0) {
+        ControlHandle bar;
+        Rect b;
+        SetRect(&b, r.right - 15, kPaneTop - 1, r.right + 1, bottom + 1);
+        bar = NewControl(d, &b, (ConstStringPtr)"\p", true, 0, 0,
+                         tall > 22 ? 1 + (tall - 22 + 13) / 14 : 1, scrollBarProc, 0);
+        if (bar) {
+            (*h)->bar = bar;
+            GetDialogItem(d, numItems + kItemScroll, &type, &ih, &r);
+            SetDialogItem(d, numItems + kItemScroll, type, ih, &b);
+            PlacePane(d, numItems, h, 0);
+        }
+    }
     if (!adv && (*h)->upBy) {           /* back down, unless it was moved since */
         if (p.v == (*h)->upTop) MoveWindow(d, p.h, p.v + (*h)->upBy, false);
         (*h)->upBy = 0;
@@ -2860,8 +3047,13 @@ static void DrawLights(DialogPtr d, short numItems, CacheStateH h)
             DotOrBlank(d, numItems, kItemFDot + i, fd[i], ft[i]);
             DrawRow(d, numItems, kItemFRow + i, ft[i]);
         }
-        MoveTo(100, kSimpleBottom + 3);  LineTo(425, kSimpleBottom + 3);
-        MoveTo(100, 296);                LineTo(425, 296);
+        {   /* between the simple part and the rest: a thick line, edge to edge */
+            Rect line = d->portRect;
+            line.top = kPaneTop - 2;  line.bottom = kPaneTop;
+            PaintRect(&line);
+        }
+        i = 296 - PaneShift(c.scrolled);
+        if (i > kPaneTop) { MoveTo(100, i);  LineTo(c.bar ? kItemRightBar : kItemRight, i); }
     }
 #ifdef kShowAllIcons    /* emulator test builds: every card picture in a row */
     for (i = kIconUnknown; i <= kIconCrossed; i++) {
@@ -3497,12 +3689,17 @@ static void ShowLightHelp(CacheStateH h, DialogPtr d, short numItems, short it)
 /* The Run button says what it will run in the view shown.
    Holding Option in Advanced turns "Run All Tests" into "Test x128", the
    extended chip test an Option-click starts (the classic Mac way to show
-   what Option will do). Changed only when the state flips. */
+   what Option will do). Where the chip test can't run (not a IIci, an accelerator,
+   an empty slot, VM on) it stays "Run Quick Test", and the Option hint goes (new in
+   1.2.1). Changed only when the state flips. */
 /* Is Option down right now? Read the keyboard itself: the null events
    the Control Panel hands a cdev don't reliably carry live modifiers. */
 static Boolean OptionDown(void)
 {
     uint8_t km[16];
+#ifdef FORCE_OPTION                 /* emulator test builds: as if Option were held */
+    return 1;
+#endif
     GetKeys(km);
     return (km[0x3A >> 3] & (1 << (0x3A & 7))) != 0;   /* key code $3A */
 }
@@ -3511,19 +3708,19 @@ static void UpdateRunTitle(DialogPtr d, short numItems, CacheStateH h, EventReco
 {
     (void)e;
     static const char *const titles[3] = { "Run Quick Test", "Run All Tests", "Test x128" };
-    short want = !(*h)->advanced || TimingOnly(*h) ? 0 : OptionDown() ? 2 : 1;
+    short tested = (*h)->state != kNotTested, offer = ChipTestOffered(*h);
+    short want = !(*h)->advanced ? 0
+               : !tested         ? (*h)->optShown       /* a test is about to run: wait for it */
+               : !offer          ? 0 : OptionDown() ? 2 : 1;
     short type; Handle ih; Rect r; Str255 t;
 
-    /* the chip test only runs on a IIci: drop the Option hint on other Macs */
-    if (!(*h)->hintCut && (*h)->state != kNotTested && (*h)->machType != gestaltMacIIciType) {
-        (*h)->hintCut = 1;
+    if (tested && (*h)->hintCut != !offer) {
+        (*h)->hintCut = !offer;
         GetDialogItem(d, numItems + kItemFNote, &type, &ih, &r);
-        PSetC(t, "Click a result for details.");
+        PSetC(t, offer ? "Click a result for details. Hold Option for extended testing."
+                       : "Click a result for details.");
         if (ih) SetDialogItemText(ih, t);
     }
-#ifdef FORCE_OPTION                 /* emulator test builds: as if Option were held */
-    want = (*h)->advanced ? 2 : 0;
-#endif
     if (want == (*h)->optShown) return;
     (*h)->optShown = want;
     GetDialogItem(d, numItems + kItemTest, &type, &ih, &r);
@@ -3850,13 +4047,19 @@ pascal long CacheCdevMain(short message, short item, short numItems,
                 SetView(cpDialog, numItems, h, !(*h)->advanced);
                 UpdateRunTitle(cpDialog, numItems, h, theEvent);
                 ShowResults(cpDialog, numItems, h);
+            } else if (item - numItems == kItemScroll) { /* scroll bar */
+                ScrollClick(cpDialog, numItems, h, theEvent);
             } else if (item - numItems == kItemReport) { /* Copy Report */
                 CopyReport(h, cpDialog, numItems);
+            } else if (item - numItems == kItemTest && (*h)->extEnd &&
+                       TickCount() - (*h)->extEnd < 120) {
+                /* Within 2 seconds of the end of an extended test: an extra click meant
+                   to stop it, not to start it again. */
             } else if (item - numItems == kItemTest) {   /* Run ... Test(s) */
                 (*h)->state = kNotTested;
                 (*h)->card = kCardNotRun;        /* old chip results don't outlive a new run */
                 (*h)->siAsked = 1;               /* IIsi: the cache may be switched now */
-                if ((*h)->advanced) {            /* both tests */
+                if ((*h)->advanced && (*h)->optShown) {     /* both tests, as the button says */
                     /* Option-click: the chip tests 128 times (MacTest Pro's count) */
                     (*h)->extended = ((theEvent && (theEvent->modifiers & optionKey)) || OptionDown()) ? 1 : 0;
                     (*h)->cardPending = 1;
@@ -3901,8 +4104,13 @@ pascal long CacheCdevMain(short message, short item, short numItems,
             }
             break;
 
+        case deactivDev:
+            if ((*h)->bar) HiliteControl((*h)->bar, 255);
+            break;
+
         case updateDev:
         case activDev:
+            if (message == activDev && (*h)->bar) HiliteControl((*h)->bar, 0);
             DrawLights(cpDialog, numItems, h);
             break;
 

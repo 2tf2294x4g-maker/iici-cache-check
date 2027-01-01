@@ -31,8 +31,9 @@ chips healthy?
 - **Click any row** for what it checks and what its answer means, or a **big light** for a summary
   of the rows that aren't green.
 - **Test x128**: hold Option in Advanced and Run All Tests becomes Test x128, which repeats every chip
-  test 128 times, as MacTest Pro does, to catch intermittent faults (about 3 minutes on a IIci;
-  click to stop). A failure names the failing bits by byte lane, e.g. "bits 8-15": the data path
+  test 128 times, as MacTest Pro does, to catch intermittent faults (2 to 3 minutes on a IIci;
+  click to stop). From 1.2.1 both are offered only where the chip test can run: a IIci with a card that isn't an
+  accelerator, and Virtual Memory off. Everywhere else the button stays Run Quick Test. A failure names the failing bits by byte lane, e.g. "bits 8-15": the data path
   is four byte-wide SRAMs, so a lane points at one chip.
 - On a black-and-white or grey screen the lights become shapes: solid, X, half-filled, striped, empty.
 - **Copy Report** puts every row and the raw measurements on the clipboard as text, ready for a
@@ -70,7 +71,8 @@ Full details of every line and colour are in [`Read Me.txt`](Read%20Me.txt).
   card, and puts the cache back as it was. Nothing is written to the card. Each step is named on screen, so a freeze
   shows where it happened. The IIsi's board doesn't wire the RBV's cache bits to the slot, so the adapter has to act on
   them; **Bolle** explained on 68kMLA how that adapter does it.
-- **The chip test (Full Test) still runs on a IIci only.** On other Macs the Advanced view leaves it out.
+- **The chip test (Full Test) still runs on a IIci only.** On other Macs that part of the Advanced view says
+  "Not run - IIci only".
 
 Version 1.2 also fixes these problems of 1.1.7 and earlier:
 - **Error -192 on small screens** (SE/30, or 512x384): the panel could stop opening after its window was moved and then
@@ -80,8 +82,20 @@ Version 1.2 also fixes these problems of 1.1.7 and earlier:
   stopped with "unimplemented trap" when opened. Reproduced and fixed in emulation, on a Macintosh Portable with the
   panel's processor check taken out; not tried on a real accelerated Mac.
 
-A window that sits too low now moves up while Advanced is open. On a IIci with a 512x384 screen the bottom of the Advanced
-view is still cut off.
+A window that sits too low now moves up while Advanced is open.
+
+**New in 1.2.1:** the Advanced view is the same on every Mac. Where the screen is too short for it (SE/30, or 512x384) the
+part below the buttons has a scroll bar; 1.2 cut off the bottom of it on a IIci with a 512x384 screen. A thick line now
+separates the Simple part from the rest. The tests themselves haven't changed.
+
+1.2.1 also fixes **Test x128**: a quick click often didn't stop it, and could start it again afterwards. Each pass now runs
+in short steps, so one click stops it and the mouse moves more freely. The stop was checked on a real IIci with the Apple card, where the
+full 128 passes took about 2 minutes 15 seconds.
+
+![Advanced view on an SE/30](screenshots/se30-p31.png)
+![The same, scrolled to the bottom](screenshots/se30-p31-scrolled.png)
+
+*Version 1.2.1 on a real SE/30 with a DayStar PowerCache P31 in Bolle's adapter: the Advanced view at the top, and scrolled to the bottom.*
 
 ## The capacity graph
 
@@ -104,22 +118,24 @@ This is a test that finds the cache's size, not a measure of how fast programs r
 
 ## Tested
 
-**Version 1.2** (2026-12-27) is the same code as the last test version, 1.2b11. Results from real Macs, with the test
-version each one ran:
+Version 1.2.1 changes the panel's layout and its Run button, not the tests. Version 1.2 (2026-12-27) is the same code as
+test version 1.2b11. Results from real Macs, with the test version each one ran:
 
 | Real Mac | Version | Result |
 |---|---|---|
-| IIci, Apple card | 1.2b11 | 157,232 / 298,595 us, 1.90x, 32 KB, 128 clean chip-test passes (System 7.0.1) |
+| IIci, Apple card | 1.2.1 | 157,008 / 298,913 us, 1.90x, 32 KB, 128 clean chip-test passes |
 | IIci, DayStar PowerCache P31 | 1.2b3 | 88,868 / 208,904 us, 2.35x, 32 KB, 50 MHz |
 | IIci, empty slot | 1.2b4 | 299,397 / 299,881 us, 1.00x, no card detected |
-| SE/30, Bolle's adapter + DayStar PowerCache P31, ROM-inator II | 1.2b11 | 50 MHz, 32 KB found by timing. 128K of reads: 22.8 ms inside the cache, 72.5 ms past it (3.17x), 56.5 ms with PowerCache off (1.2b6) |
+| SE/30, no card | 1.2.1b3 | 16 MHz, no cache seen |
+| SE/30, Bolle's adapter + DayStar PowerCache P31 | 1.2.1 | 50 MHz, 32 KB found by timing, 3.12x and 3.16x in two runs. No error -192 after moving the window and closing it in Advanced. Earlier, with a ROM-inator II, 128K of reads: 22.8 ms inside the cache, 72.5 ms past it (1.2b11), 56.5 ms with PowerCache off (1.2b6) |
 | IIfx | 1.2b3 | 32 KB (its built-in cache), 1.86x, 40 MHz |
 | IIsi (20 MHz), Bolle's adapter + DayStar FastCache | 1.2b6 | 196,922 / 375,311 us in 32-bit mode, 196,989 / 375,646 us in 24-bit mode, 1.91x, 64 KB, cache put back on after the test (slomacuser) |
 | IIsi (25 MHz), Bolle's adapter + DayStar FastCache | 1.2b5 | 156,343 / 297,840 us, 1.91x, 64 KB (slomacuser) |
 | IIsi, no card (25 MHz) | 1.2b4 | no cache, overclock read correctly (Fizzbinn) |
 | IIsi, DayStar adapter + FastCache | 1.2b4 | 64 KB detected; then froze after a click, and the Mac had trouble starting afterwards, cause not known (Fizzbinn) |
 
-The two times are for the same reads with the cache on / off. The IIci's timing and chip tests haven't changed since 1.2b3.
+The two times are for the same reads with the cache on / off. The IIci's timing tests haven't changed since 1.2b3, and
+the chip tests only in how the 128 passes are split into steps (1.2.1).
 Since 1.2b6 the IIsi's cache is only switched after a click on **Run Quick Test**; that freeze hasn't been retested.
 
 Version 1.1.7 (2026-12-21) has a new startup icon and touched-up card pictures, and fixes a crash at startup. Up to
@@ -191,7 +207,7 @@ plus status bits 8-11, most likely one valid bit per longword of a 16-byte line.
 
 ## Install
 
-Download `IIci-Cache-Check-1.2.bin` (MacBinary) or `IIci-Cache-Check-1.2.dsk` (1.4 MB HFS floppy image)
+Download `IIci-Cache-Check-1.2.1.bin` (MacBinary) or `IIci-Cache-Check-1.2.1.dsk` (1.4 MB HFS floppy image)
 from the release, and drop the control panel on the System Folder. No restart needed.
 
 **68000 Macs (Plus, SE, Classic, Portable, PowerBook 100): don't use 1.1.5 or earlier there.** Those versions crash
@@ -220,14 +236,14 @@ Output goes to `build/`.
 
 ## Screenshots
 
-On a real IIci (captured on the Mac with Command-Shift-3), version 1.1.4:
+On a real IIci (captured on the Mac with Command-Shift-3), version 1.1.4, whose layout was a little different:
 
 ![Empty slot](screenshots/iici-empty-slot.png)
 ![DayStar PowerCache P31](screenshots/iici-daystar-p31.png)
 
-On a black-and-white screen the lights are shapes:
+On a black-and-white screen the lights are shapes (version 1.2.1, Apple card):
 
-![Empty slot, black and white](screenshots/iici-empty-slot-bw.png)
+![Apple cache card, black and white](screenshots/iici-apple-card-bw.png)
 
 The capacity graph (version 1.1.5): an empty slot, the DayStar P31, and the P31 on a black-and-white screen:
 
@@ -239,7 +255,7 @@ Click a big light for a summary (MAME):
 
 ![Summary popup](screenshots/summary-popup.png)
 
-About box:
+About box (1.2.1, MAME):
 
 ![About box](screenshots/about-box.png)
 
